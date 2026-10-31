@@ -1,0 +1,23 @@
+{
+  "name": "character-ai-export-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Open a Character.AI data export in your browser and read your characters and chats. Nothing is uploaded.",
+  "license": "MIT",
+  "homepage": "https://amavie.ai/character-ai-export",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "fflate": "0.8.2"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
+  }
+}

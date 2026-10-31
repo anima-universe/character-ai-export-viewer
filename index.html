@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Character.AI export viewer — read your chats offline</title>
+    <meta
+      name="description"
+      content="Open your Character.AI data export in the browser and read your characters and chats. Nothing is uploaded."
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Character.AI export viewer</h1>
+        <p>
+          Open the ZIP (or a JSON file from it) that Character.AI's data export gives you and read your characters and
+          chats. The file is read in this browser — nothing is uploaded anywhere.
+        </p>
+      </header>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".zip,.json,.jsonl,.png,.txt" />
+        <span id="drop-label">Choose your export file or drop it here</span>
+      </label>
+      <p class="error" id="error" hidden></p>
+      <section id="result" hidden></section>
+    </main>
+    <footer>
+      Made by the team behind <a href="https://amavie.ai/character-ai-export">Amavie</a> — the same viewer runs
+      online, free, with no sign-up. Open source under the MIT license.
+    </footer>
+    <script type="module" src="/src/viewer.ts"></script>
+  </body>
+</html>

@@ -86,7 +86,11 @@ export function timeOf(v: unknown): number {
     return Number.isFinite(t) ? t : 0;
 }
 
-type Msg = { text: string; role: ImportRole; name: string; at: number; chat: string };
+/**
+ * `mine` — файл говорит, что реплику написал сам хозяин аккаунта (расширение выгрузки метит так свои строки группового
+ * чата); `other` — её написал ДРУГОЙ человек комнаты: такую строку показывает просмотрщик, но в перенос она не идёт.
+ */
+type Msg = { text: string; role: ImportRole; name: string; at: number; chat: string; mine?: boolean; other?: boolean };
 
 const CHAT_KEYS = ['chat_id', 'history_id', 'chatId', 'history_external_id', 'conversation_id', 'external_history_id'];
 
@@ -119,7 +123,8 @@ export function messageOf(o: unknown): Msg | null {
         const v = o[k];
         if (typeof v === 'string' || typeof v === 'number') { chat = String(v); break; }
     }
-    return { text, role, name: name.trim(), at, chat };
+    const mine = isObj(o.author) && o.author.is_me === true;
+    return { text, role, name: name.trim(), at, chat, ...(mine ? { mine } : {}) };
 }
 
 function messagesOf(arr: unknown[]): Msg[] | null {
@@ -333,22 +338,40 @@ export function chatOf(msgs: Msg[], title?: string): ImportChat {
     return { ...(title ? { title: title.slice(0, 200) } : {}), total: all.length, messages: picked };
 }
 
+/** Имена тех, кто говорит в разговоре, кроме самого человека: его имя — не имя персонажа (файл расширения подписывает и его строки). */
 function namesOf(msgs: Msg[]): string[] {
     const seen = new Map<string, number>();
-    for (const m of msgs) if (m.name) seen.set(m.name, (seen.get(m.name) || 0) + 1);
+    for (const m of msgs) if (m.name && m.role !== 'user') seen.set(m.name, (seen.get(m.name) || 0) + 1);
     return [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n).slice(0, 5);
 }
 
 // ── Выгрузка Character.AI ───────────────────────────────────────────────────
 
-export type PickCharacter = { name: string; record?: Obj };
-export type PickChat = { id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[] };
+/**
+ * Персонаж выгрузки: `record` — его запись (карточка для переноса), `own` — это персонаж самого человека, с определением.
+ * Официальная выгрузка отдаёт записи только своих персонажей; файл расширения — и чужих, какими их показывает сайт,
+ * и говорит, чей персонаж, полем `mine`.
+ */
+export type PickCharacter = { name: string; record?: Obj; own?: boolean };
+/**
+ * Групповой чат (у Character.AI — «комната»; в файле нашего расширения — `group_chats`): название, его персонажи и
+ * сколько реплик в нём написали ДРУГИЕ люди (`others`).
+ * 🔴 Историей одного героя он не переносится: в нём говорят несколько персонажей, и их слова легли бы в память одного
+ * героя как его собственные. Он продолжается ИСТОРИЕЙ, которую ведёт Рассказчик (`story.ts`, шлюз
+ * `handler/episode_import.go`), а его персонажи переносятся героями по одному. 🔴 Слова других людей комнаты
+ * устройство не покидают: в запрос идут только строки хозяина аккаунта и персонажей (`Msg.other`).
+ */
+export type PickGroup = { title: string; characters: string[]; others: number };
+export type PickChat = { id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[]; group?: PickGroup };
 
 export type ImportPick = {
     file: string;
     characters: PickCharacter[];
     chats: PickChat[];
 };
+
+/** Файл нашего расширения выгрузки (`scripts/cai-exporter`, один JSON): тот же выбор, что у официальной выгрузки, но реплики подписаны. */
+const CAI_EXPORTER_FORMAT = 'amavie.character-ai-export';
 
 function isCaiMessage(o: unknown): boolean {
     return isObj(o) && (typeof o.raw_content === 'string' || (isObj(o.candidate) && typeof o.candidate.raw_content === 'string'));
@@ -360,6 +383,9 @@ function isCaiMessage(o: unknown): boolean {
 export function caiExportOf(jsons: { name: string; value: unknown }[]): ImportPick | null {
     const chats = new Map<string, Msg[]>();
     const characters = new Map<string, PickCharacter>();
+    const groups = new Map<string, { title: string; characters: string[]; people: number }>();
+    /** Имена хозяина аккаунта из файла расширения: по ним узнаются его строки, если файл их не пометил. */
+    const owner = new Set<string>();
     const visit = (v: unknown, file: string, depth: number) => {
         if (depth > 7) return;
         if (Array.isArray(v)) {
@@ -379,11 +405,19 @@ export function caiExportOf(jsons: { name: string; value: unknown }[]): ImportPi
             return;
         }
         if (!isObj(v)) return;
+        if (v.format === CAI_EXPORTER_FORMAT && isObj(v.user)) {
+            for (const n of [str(v.user.username), str(v.user.name)]) if (n.trim()) owner.add(n.trim().toLowerCase());
+        }
+        // Групповой чат: его реплики лежат под id комнаты, как реплики разговора — под id чата.
+        if (str(v.room_id) && Array.isArray(v.messages)) {
+            const cast = Array.isArray(v.characters) ? v.characters.map((c) => (isObj(c) ? str(c.name).trim() : '')).filter(Boolean) : [];
+            groups.set(str(v.room_id), { title: str(v.title).trim(), characters: [...new Set(cast)], people: Array.isArray(v.people) ? v.people.length : 0 });
+        }
         const card = cardOf(v);
         if (card && card.name && card.app === 'character_ai') {
             const prev = characters.get(card.name);
             const record = isObj(v.character) ? v.character : v;
-            if (!prev || !prev.record) characters.set(card.name, { name: card.name, record });
+            if (!prev || !prev.record) characters.set(card.name, { name: card.name, record, own: record.mine !== false });
         } else {
             const name = str(v.participant__name) || (typeof v.external_id === 'string' ? str(v.name) || str(v.title) : '');
             if (name && !characters.has(name)) characters.set(name, { name });
@@ -393,20 +427,38 @@ export function caiExportOf(jsons: { name: string; value: unknown }[]): ImportPi
     for (const j of jsons) visit(j.value, j.name, 0);
     if (chats.size === 0 && characters.size === 0) return null;
     const pickChats: PickChat[] = [...chats.entries()].map(([id, msgs]) => {
-        const sorted = byTime(msgs);
+        const room = groups.get(id);
+        const sorted = byTime(room ? markOthers(msgs, room.people, owner) : msgs);
+        const group: PickGroup | undefined = room && { title: room.title, characters: room.characters, others: sorted.filter((m) => m.other).length };
         return {
             id, count: sorted.length,
             firstAt: sorted[0]?.at || 0, lastAt: sorted[sorted.length - 1]?.at || 0,
             first: (sorted[0]?.text || '').slice(0, 160), names: namesOf(sorted), messages: sorted,
+            ...(group ? { group } : {}),
         };
     }).sort((a, b) => b.count - a.count);
     return { file: '', characters: [...characters.values()], chats: pickChats };
 }
 
+/**
+ * Чьи реплики людей в групповом чате: хозяина аккаунта или другого человека (`other`). Файл пометил свои строки
+ * (`mine`) — остальные люди чужие. Не пометил: в комнате один человек — это хозяин; несколько — свои узнаются по имени
+ * хозяина, а где его не назвать, чужими считаются все: чужое слово не уходит по догадке.
+ */
+function markOthers(msgs: Msg[], people: number, owner: Set<string>): Msg[] {
+    const marked = msgs.some((m) => m.mine);
+    return msgs.map((m) => {
+        if (m.role !== 'user') return m;
+        const mine = marked ? m.mine === true : people <= 1 || owner.has(m.name.trim().toLowerCase());
+        return mine ? m : { ...m, other: true };
+    });
+}
+
 /** Запрос из выбора в выгрузке: персонаж (его запись — карточка, если это свой
- *  бот) и один разговор. */
+ *  бот) и один разговор. Групповой чат разговором не едет (`PickGroup`). */
 export function caiRequest(pick: ImportPick, character: PickCharacter | null, chat: PickChat | null): ImportRequest {
-    const names = [character?.name, ...pick.characters.map((c) => c.name), ...(chat?.names || [])]
+    const solo = chat && !chat.group ? chat : null;
+    const names = [character?.name, ...pick.characters.map((c) => c.name), ...(solo?.names || [])]
         .filter((n): n is string => !!n)
         .filter((n, i, a) => a.indexOf(n) === i)
         .slice(0, 5);
@@ -414,7 +466,7 @@ export function caiRequest(pick: ImportPick, character: PickCharacter | null, ch
     if (encoder.encode(card).length > IMPORT_LIMITS.cardJsonBytes) card = '';
     const req: ImportRequest = { source: 'character_ai_export', app: 'character_ai', file_name: pick.file, character_names: names };
     if (card) req.card_json = card;
-    if (chat) req.chat = chatOf(chat.messages, chat.first);
+    if (solo) req.chat = chatOf(solo.messages, solo.first);
     if (!req.card_json && !req.chat) throw new ImportError('empty');
     return req;
 }
@@ -482,7 +534,7 @@ export function readImportText(text: string, fileName: string): ImportReading {
     if (t.startsWith('{') || t.startsWith('[')) {
         const value = parseJsonLoose(t);
         if (value !== undefined) {
-            if (Array.isArray(value) && value.slice(0, 20).some(isCaiMessage)) {
+            if ((Array.isArray(value) && value.slice(0, 20).some(isCaiMessage)) || (isObj(value) && value.format === CAI_EXPORTER_FORMAT)) {
                 const pick = caiExportOf([{ name: fileName, value }]);
                 if (pick) return { kind: 'pick', pick: { ...pick, file: fileName } };
             }

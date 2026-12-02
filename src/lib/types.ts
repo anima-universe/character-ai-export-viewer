@@ -83,9 +83,6 @@ export type ImportVoice = {
     seconds?: number;
 };
 
-/** Коды предупреждений превью (charimport Warn* в anima-character). */
-export type ImportWarning = 'hidden_definition' | 'minor' | 'trimmed_chat' | 'roles_guessed' | 'real_person';
-
 export type ImportPreview = {
     import_id: string;
     status?: 'ready' | 'creating' | 'finishing' | 'done' | 'failed' | string;
@@ -109,6 +106,19 @@ export type ImportPreview = {
     character_id?: string;
     /** Голос из записей; нет поля — записей не было. */
     voice?: ImportVoice;
+    /** Сцена ролевки, где продолжилась перенесённая история (status done); нет — разговор лёг в чат. */
+    episode_id?: string;
+    /** Этот разговор человек уже перенёс, и тот герой жив: второго не создаём, ведём к первому. */
+    already?: ImportAlready;
+};
+
+/** Прежний перенос того же разговора (anima-character `ImportAlready`). */
+export type ImportAlready = {
+    import_id: string;
+    character_id: string;
+    name?: string;
+    /** Сцена, где продолжилась история; нет — разговор в чате. */
+    episode_id?: string;
 };
 
 /**

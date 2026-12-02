@@ -53,6 +53,7 @@ function messagesView(lines: Line[]): HTMLElement {
 }
 
 function chatTitle(chat: PickChat): string {
+  if (chat.group) return `Group chat: ${chat.group.title || chat.group.characters.join(', ') || 'Group'}`;
   return chat.names.length ? chat.names.join(', ') : 'Chat';
 }
 

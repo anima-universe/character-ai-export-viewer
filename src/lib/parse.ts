@@ -1,12 +1,16 @@
 // Mirrored from Amavie (amavie.ai) — the reader behind amavie.ai/character-ai-export.
 // Edit it in Amavie's codebase; this copy is regenerated on every sync.
+import { assistantChatsOf, chatsInOrder, isAssistantChatFile, type AssistantApp, type AssistantChats } from './assistants';
+import { clipBytes } from './bundle';
+import { isObj, str, timeOf, type Msg, type Obj } from './fields';
+import { pastedChatOf } from './pastedChat';
 import { cardJsonFromPng, isPng } from './png';
 import {
     IMPORT_LIMITS, ImportError,
     type ImportApp, type ImportChat, type ImportMessage, type ImportRequest, type ImportRole,
 } from './types';
 import { baseName, mediaKindByName, mediaTypeByName, type MediaKind, type VoiceNoteCandidate, type VoiceNoteHint } from './media';
-import { bytesOf, isZip, zipBlob, zipEntries, zipRead, type ZipEntry } from './zip';
+import { bytesOf, firstBytes, isZip, zipBlob, zipEntries, zipPassword, zipRead, type ZipEntry } from './zip';
 
 /**
  * Разбор файла переноса В БРАУЗЕРЕ (CHARACTER_IMPORT_PLAN §2): формат узнаётся
@@ -17,11 +21,16 @@ import { bytesOf, isZip, zipBlob, zipEntries, zipRead, type ZipEntry } from './z
  *  - PNG с блоком `chara` / `ccv3` — карточка (картинка — облик персонажа);
  *  - JSON карточки V1/V2/V3, Pygmalion, Agnai, запись Character.AI;
  *  - ZIP: CharX (`card.json` + картинки), выгрузка аккаунта Character.AI
- *    (сообщения — `raw_content`, автор не пишется) — тогда человек выбирает,
+ *    (закрыта паролем — почтой аккаунта, `zipLock.ts`; сообщения —
+ *    `raw_content`, автор не пишется) — тогда человек выбирает,
  *    кого и какой разговор переносит, — выгрузка переписки WhatsApp или
- *    Telegram с голосовыми, документ Word или OpenDocument;
+ *    Telegram с голосовыми, документ Word или OpenDocument, навык помощника
+ *    (`SKILL.md` — бывший Gem или свой GPT);
+ *  - выгрузка помощника (ChatGPT, Claude, DeepSeek, Grok — `assistants.ts`):
+ *    человек называет один разговор;
  *  - переписка: SillyTavern `.jsonl`, Oobabooga (`visible` парами), WhatsApp
- *    (`_chat.txt`), Telegram (`result.json`), массив сообщений любого вида;
+ *    (`_chat.txt`), Telegram (`result.json`), массив сообщений любого вида,
+ *    разговор, скопированный со страницы помощника (`pastedChat.ts`);
  *  - всё прочее текстом — вставленное описание.
  *
  * Голосовые и ролики в браузере не разбираются: из переписки берётся только,
@@ -29,10 +38,6 @@ import { bytesOf, isZip, zipBlob, zipEntries, zipRead, type ZipEntry } from './z
  * кандидатами (`notes`), которые зальёт окно переноса для агента голоса.
  */
 
-type Obj = Record<string, unknown>;
-
-const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const encoder = new TextEncoder();
 
 // ── Карточки ────────────────────────────────────────────────────────────────
@@ -69,28 +74,6 @@ export function cardOf(v: unknown): { name: string; app: ImportApp } | null {
 }
 
 // ── Сообщения ───────────────────────────────────────────────────────────────
-
-/** Время сообщения в мс: число (мс или секунды), ISO, строка SillyTavern
- *  «2023-8-1 @12h 30m 45s 123ms»; 0 — не знаем. */
-export function timeOf(v: unknown): number {
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v > 1e12 ? Math.round(v) : Math.round(v * 1000);
-    const s = str(v).trim();
-    if (!s) return 0;
-    if (/^\d{9,13}(\.\d+)?$/.test(s)) return timeOf(Number(s));
-    const st = /^(\d{4})-(\d{1,2})-(\d{1,2})\s*@\s*(\d{1,2})h\s*(\d{1,2})m\s*(\d{1,2})s(?:\s*(\d{1,3})ms)?/.exec(s);
-    if (st) {
-        const [, y, mo, d, h, mi, se, ms] = st;
-        return new Date(+y, +mo - 1, +d, +h, +mi, +se, +(ms || 0)).getTime();
-    }
-    const t = Date.parse(s);
-    return Number.isFinite(t) ? t : 0;
-}
-
-/**
- * `mine` — файл говорит, что реплику написал сам хозяин аккаунта (расширение выгрузки метит так свои строки группового
- * чата); `other` — её написал ДРУГОЙ человек комнаты: такую строку показывает просмотрщик, но в перенос она не идёт.
- */
-type Msg = { text: string; role: ImportRole; name: string; at: number; chat: string; mine?: boolean; other?: boolean };
 
 const CHAT_KEYS = ['chat_id', 'history_id', 'chatId', 'history_external_id', 'conversation_id', 'external_history_id'];
 
@@ -362,10 +345,16 @@ export type PickCharacter = { name: string; record?: Obj; own?: boolean };
  * устройство не покидают: в запрос идут только строки хозяина аккаунта и персонажей (`Msg.other`).
  */
 export type PickGroup = { title: string; characters: string[]; others: number };
-export type PickChat = { id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[]; group?: PickGroup };
+/** `title` — как разговор назван в приложении, `gpt` — его вёл свой GPT человека (оба — у выгрузки помощника, `assistants.ts`). */
+export type PickChat = {
+    id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[];
+    group?: PickGroup; title?: string; gpt?: boolean;
+};
 
+/** `app` — выгрузка помощника: персонажей в ней нет, выбирают разговор. */
 export type ImportPick = {
     file: string;
+    app?: AssistantApp;
     characters: PickCharacter[];
     chats: PickChat[];
 };
@@ -454,9 +443,26 @@ function markOthers(msgs: Msg[], people: number, owner: Set<string>): Msg[] {
     });
 }
 
+/** Первое сообщение длиннее — вступление, которым человек описал персонажа: в разговоре сервис читает из реплики только 500 знаков. */
+const LEAD_MIN = 500;
+
+/** Разговор помощника: кто говорит, известно, а кто он — в его репликах и во вступлении человека (едет и текстом). */
+function assistantRequest(app: AssistantApp, chat: PickChat, fileName: string): ImportRequest {
+    const lead = chat.messages[0];
+    const told = lead?.role === 'user' && lead.text.length > LEAD_MIN ? clipBytes(lead.text, IMPORT_LIMITS.textBytes) : '';
+    return {
+        source: 'chat', app, file_name: fileName, ...(told ? { text: told } : {}),
+        chat: chatOf(chat.messages, chat.title || chat.first),
+    };
+}
+
 /** Запрос из выбора в выгрузке: персонаж (его запись — карточка, если это свой
  *  бот) и один разговор. Групповой чат разговором не едет (`PickGroup`). */
-export function caiRequest(pick: ImportPick, character: PickCharacter | null, chat: PickChat | null): ImportRequest {
+export function pickRequest(pick: ImportPick, character: PickCharacter | null, chat: PickChat | null): ImportRequest {
+    if (pick.app) {
+        if (!chat) throw new ImportError('empty');
+        return assistantRequest(pick.app, chat, pick.file);
+    }
     const solo = chat && !chat.group ? chat : null;
     const names = [character?.name, ...pick.characters.map((c) => c.name), ...(solo?.names || [])]
         .filter((n): n is string => !!n)
@@ -471,6 +477,14 @@ export function caiRequest(pick: ImportPick, character: PickCharacter | null, ch
     return req;
 }
 
+/** Части одной выгрузки помощника, выбранные отдельными файлами (`conversations-000.json`…), — один выбор; прочих выгрузок берётся первая. */
+export function joinPicks(picks: ImportPick[]): ImportPick | null {
+    const first = picks[0];
+    if (!first) return null;
+    const parts = first.app ? picks.filter((p) => p.app === first.app) : [first];
+    return parts.length === 1 ? first : { ...first, chats: chatsInOrder(parts.flatMap((p) => p.chats)) };
+}
+
 // ── Файл ────────────────────────────────────────────────────────────────────
 
 /** Запись архива переписки — кандидат для агента голоса; `open` достаёт её файлом. */
@@ -478,7 +492,7 @@ export type ArchiveNote = VoiceNoteCandidate & { open: () => Promise<Blob> };
 
 /**
  * Что дал файл: запрос сразу (и картинка облика, если есть), выбор (выгрузка
- * Character.AI) или только записи (архив голосовых, переписка из одних
+ * Character.AI или помощника) или только записи (архив голосовых, переписка из одних
  * голосовых). `loose` — незнакомый JSON: сервис прочитает его моделью, а рядом
  * с настоящей карточкой он едет текстом. `hints` — кто прислал записи (по
  * имени файла), `notes` — записи самого архива.
@@ -513,7 +527,7 @@ function cardRequest(json: string, name: string, app: ImportApp, fileName: strin
 
 function chatRequest(msgs: Msg[], fileName: string, app: ImportApp, character?: string): ImportRequest {
     const names = [character, ...namesOf(msgs)].filter((n): n is string => !!n).filter((n, i, a) => a.indexOf(n) === i);
-    return { source: 'chat', app, file_name: fileName, character_names: names.slice(0, 5), chat: chatOf(msgs) };
+    return { source: 'chat', app, ...(fileName ? { file_name: fileName } : {}), character_names: names.slice(0, 5), chat: chatOf(msgs) };
 }
 
 /** JSON-значение файла → запрос; null — не узнали (решит вызывающий). */
@@ -525,6 +539,33 @@ function jsonRequest(value: unknown, raw: string, fileName: string): ImportReque
     return null;
 }
 
+/** Разговоры помощника → выбор: какой из них персонаж, знает только человек. */
+function assistantPick({ app, chats }: AssistantChats, fileName: string): ImportReading {
+    if (chats.length === 0) throw new ImportError('empty');
+    return { kind: 'pick', pick: { file: fileName, app, characters: [], chats } };
+}
+
+/** Разговор, скопированный со страницы помощника: вступление человека едет и текстом, как из выгрузки (`assistantRequest`). */
+function pastedRequest(text: string, fileName?: string): ImportRequest | null {
+    const talk = pastedChatOf(text);
+    if (!talk) return null;
+    const first = talk.messages[0];
+    const told = [talk.lead, first.role === 'user' && first.text.length > LEAD_MIN ? first.text : ''].filter(Boolean).join('\n\n');
+    return {
+        source: 'chat', app: talk.app, ...(fileName ? { file_name: fileName } : {}),
+        ...(told ? { text: clipBytes(told, IMPORT_LIMITS.textBytes) } : {}), ...(talk.name ? { character_names: [talk.name] } : {}),
+        chat: chatOf(talk.messages, first.text.slice(0, 160)),
+    };
+}
+
+/** Вставленное в поле — переписка (с помощником, из WhatsApp)? null — это описание персонажа, оно едет текстом. */
+export function pastedChatRequest(text: string): ImportRequest | null {
+    const talk = pastedRequest(text);
+    if (talk) return talk;
+    const wa = whatsAppOf(text.trim());
+    return wa && wa.messages.length >= 2 ? chatRequest(wa.messages, '', '') : null;
+}
+
 const withHints = (hints: Record<string, VoiceNoteHint>) => (Object.keys(hints).length > 0 ? { hints } : {});
 
 /** Текст файла (не архив и не PNG) → запрос, выбор или только подсказки о записях. */
@@ -534,6 +575,14 @@ export function readImportText(text: string, fileName: string): ImportReading {
     if (t.startsWith('{') || t.startsWith('[')) {
         const value = parseJsonLoose(t);
         if (value !== undefined) {
+            const talks = assistantChatsOf(value);
+            if (talks) {
+                // Один разговор, сохранённый файлом, выбирать не из чего.
+                const only = Array.isArray(value) ? undefined : talks.chats[0];
+                return only && talks.chats.length === 1
+                    ? { kind: 'request', request: assistantRequest(talks.app, only, fileName) }
+                    : assistantPick(talks, fileName);
+            }
             if ((Array.isArray(value) && value.slice(0, 20).some(isCaiMessage)) || (isObj(value) && value.format === CAI_EXPORTER_FORMAT)) {
                 const pick = caiExportOf([{ name: fileName, value }]);
                 if (pick) return { kind: 'pick', pick: { ...pick, file: fileName } };
@@ -551,6 +600,8 @@ export function readImportText(text: string, fileName: string): ImportReading {
         const st = sillyTavernOf(t);
         if (st) return { kind: 'request', request: chatRequest(st.messages, fileName, 'sillytavern', st.character) };
     }
+    const talk = pastedRequest(t, fileName);
+    if (talk) return { kind: 'request', request: talk };
     const wa = whatsAppOf(t);
     if (wa) {
         if (wa.messages.length >= 2) return { kind: 'request', request: chatRequest(wa.messages, fileName, ''), ...withHints(wa.hints) };
@@ -611,17 +662,20 @@ export async function readImportBytes(bytes: Uint8Array, fileName: string): Prom
     return readImportText(text, fileName);
 }
 
-const ARCHIVE_TEXT = /\.(json|jsonl|txt)$/i;
+const ARCHIVE_TEXT = /\.(json|jsonl|txt|md|markdown)$/i;
+/** Навык помощника — папка с `SKILL.md`: так Gemini и ChatGPT отдают бывшие Gems и свои GPT. */
+const SKILL_FILE = /(?:^|\/)skill\.md$/i;
+const SKILL_TEXT = /\.(md|markdown|txt)$/i;
 /** PNG-карточка в архиве не больше; крупнее — фотографии переписки. */
 const ARCHIVE_PNG_MAX = 8 * 1024 * 1024;
 
 /** Записи архива с видом по имени — кандидаты для агента голоса. */
-function archiveNotes(file: Blob, entries: ZipEntry[]): ArchiveNote[] {
+function archiveNotes(file: Blob, entries: ZipEntry[], password: string | undefined): ArchiveNote[] {
     const out: ArchiveNote[] = [];
     entries.forEach((e, order) => {
         const kind: MediaKind | null = mediaKindByName(e.name);
         if (!kind) return;
-        out.push({ name: baseName(e.name), size: e.size, kind, order, open: () => zipBlob(file, e, mediaTypeByName(e.name)) });
+        out.push({ name: baseName(e.name), size: e.size, kind, order, open: () => zipBlob(file, e, mediaTypeByName(e.name), password) });
     });
     return out;
 }
@@ -629,19 +683,21 @@ function archiveNotes(file: Blob, entries: ZipEntry[]): ArchiveNote[] {
 /**
  * Архив (ZIP, CharX, документ Word) — читается кусками с диска (`zip.ts`): из
  * него достаются только тексты, карточка и её картинка; записи — кандидатами
- * для агента голоса, без распаковки.
+ * для агента голоса, без распаковки. Архив закрыт, а пароля нет (или не тот) —
+ * отказ `locked` (`wrong_password`): окно спрашивает его и читает снова.
  */
-export async function readImportArchive(file: Blob, fileName: string): Promise<ImportReading> {
+export async function readImportArchive(file: Blob, fileName: string, typed?: string): Promise<ImportReading> {
     const entries = (await zipEntries(file, IMPORT_LIMITS.zipEntries))
         .filter((e) => !/^__macosx\//i.test(e.name) && !baseName(e.name).startsWith('._'));
+    const password = await zipPassword(file, entries, typed);
     const byName = new Map(entries.map((e) => [e.name, e]));
     let budget = IMPORT_LIMITS.unzippedBytes;
     const read = async (e: ZipEntry): Promise<Uint8Array | null> => {
         if (e.size > budget) return null;
         budget -= e.size;
-        return zipRead(file, e);
+        return zipRead(file, e, password);
     };
-    const notes = archiveNotes(file, entries);
+    const notes = archiveNotes(file, entries, password);
     const withNotes = (r: ImportReading): ImportReading => (notes.length > 0 ? { ...r, notes } : r);
 
     // Документ Word или OpenDocument — его текст.
@@ -650,6 +706,31 @@ export async function readImportArchive(file: Blob, fileName: string): Promise<I
         const b = await read(doc);
         if (!b) throw new ImportError('too_large');
         return withNotes({ kind: 'request', request: textRequest(documentText(decodeText(b, false)), fileName) });
+    }
+
+    // Навык помощника: указания персонажу и справочники рядом с ними — его описание.
+    const skills = entries.filter((e) => SKILL_FILE.test(e.name));
+    if (skills.length > 0) {
+        const told: string[] = [];
+        for (const e of [...skills, ...entries.filter((x) => SKILL_TEXT.test(x.name) && !SKILL_FILE.test(x.name))]) {
+            const b = await read(e);
+            if (b) told.push(decodeText(b, false).trim());
+        }
+        const text = clipBytes(told.filter(Boolean).join('\n\n'), IMPORT_LIMITS.textBytes);
+        return withNotes({ kind: 'request', request: textRequest(text, fileName) });
+    }
+
+    // Выгрузка помощника. Части читаются по одной, и от каждой остаются только реплики: у тех, кто говорит с ним каждый
+    // день, это сотни мегабайт, — общий разбор ниже держал бы их в памяти телефона все разом. 🔴 Записи такого архива
+    // (голосовой режим) — из всех разговоров, а не из выбранного: кандидатами голоса они не становятся.
+    const talks: AssistantChats[] = [];
+    for (const e of entries) {
+        if (!isAssistantChatFile(e.name) || e.size > IMPORT_LIMITS.unzippedBytes) continue;
+        const part = assistantChatsOf(parseJsonLoose(decodeText(await zipRead(file, e, password), false)));
+        if (part) talks.push(part);
+    }
+    if (talks.length > 0) {
+        return assistantPick({ app: talks[0].app, chats: chatsInOrder(talks.flatMap((x) => x.chats)) }, fileName);
     }
 
     // CharX: card.json и картинка карточки.
@@ -725,9 +806,9 @@ async function charxPicture(
     return icon && b ? blobOf(icon.name, b) : undefined;
 }
 
-/** Файл с устройства → запрос, выбор или записи: архив читается кусками, остальное — целиком. */
-export async function readImportFile(file: File): Promise<ImportReading> {
-    if (isZip(await bytesOf(file.slice(0, 8)))) return readImportArchive(file, file.name);
+/** Файл с устройства → запрос, выбор или записи: архив читается кусками, остальное — целиком. `typed` — пароль архива. */
+export async function readImportFile(file: File, typed?: string): Promise<ImportReading> {
+    if (isZip(await firstBytes(file, 8))) return readImportArchive(file, file.name, typed);
     if (file.size > IMPORT_LIMITS.fileBytes) throw new ImportError('too_large');
     return readImportBytes(await bytesOf(file), file.name);
 }

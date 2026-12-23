@@ -16,6 +16,7 @@ const ERRORS: Record<string, string> = {
   empty: 'No characters or chats were found in this file.',
   too_large: 'This file is too large to open here.',
   no_picture: 'This picture has no character card inside.',
+  not_given: 'The device did not hand this file over. Save it on this device and pick it again.',
 };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -114,19 +115,54 @@ function renderRequest(request: ImportRequest): void {
   }
 }
 
-async function open(file: File): Promise<void> {
+/** The official export arrives locked: its password is the email address of the account, in lowercase letters. */
+function askPassword(file: File, wrong: boolean, typed = ''): void {
+  const form = el('form', 'locked');
+  const input = el('input');
+  Object.assign(input, { type: 'text', inputMode: 'email', autocomplete: 'email', spellcheck: false, value: typed });
+  input.setAttribute('autocapitalize', 'none');
+  input.placeholder = 'name@example.com';
+  input.setAttribute('aria-label', 'Archive password');
+  const button = el('button', '', 'Open the archive');
+  form.append(input, button);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (input.value.trim()) void open(file, input.value);
+  });
+  result.append(
+    el('h2', '', 'This archive is locked with a password'),
+    el(
+      'p',
+      '',
+      'It is usually the email address of your Character.AI account, typed in lowercase letters, not the password you ' +
+        'sign in with. What you type here stays on this device.',
+    ),
+    form,
+  );
+  if (wrong) {
+    result.append(
+      el('p', 'error', 'That did not open it. Check for a typo and try the address the export email came to.'),
+    );
+  }
+  result.hidden = false;
+  input.focus();
+}
+
+async function open(file: File, typed?: string): Promise<void> {
   errorBox.hidden = true;
   result.hidden = true;
   result.replaceChildren();
   dropLabel.textContent = `Reading ${file.name}…`;
   try {
-    const reading = await readImportFile(file);
+    const reading = await readImportFile(file, typed);
     if (reading.kind === 'pick') renderPick(reading.pick);
     else if (reading.kind === 'request') renderRequest(reading.request);
     else return showError('This archive holds only voice notes — there is no chat text to show.');
     result.hidden = false;
   } catch (e) {
-    showError(e instanceof ImportError ? ERRORS[e.code] || ERRORS.unreadable : ERRORS.unreadable);
+    const code = e instanceof ImportError ? e.code : 'unreadable';
+    if (code === 'locked' || code === 'wrong_password') askPassword(file, code === 'wrong_password', typed);
+    else showError(ERRORS[code] || ERRORS.unreadable);
   } finally {
     dropLabel.textContent = 'Choose another file or drop it here';
   }

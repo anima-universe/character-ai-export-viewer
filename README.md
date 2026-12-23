@@ -6,13 +6,21 @@ your device; nothing is uploaded anywhere.
 **Use it online, free and without an account: [amavie.ai/character-ai-export](https://amavie.ai/character-ai-export).**
 This repository is the same reader as open source, so you can check what it does with your file or run it yourself.
 
+## The password of the ZIP
+
+The archive Character.AI emails you is locked, and its help page does not say with what. The password is usually the
+email address of your Character.AI account in lowercase letters — not the password you sign in with. Many built-in
+unzip tools refuse such a file; this viewer reads both kinds of ZIP encryption (the classic one and AES) in the
+browser, and the password never leaves your device.
+
 ## What it opens
 
-- **Character.AI data export** — the ZIP (or the JSON files inside it) from Character.AI's “Export data”: your
-  characters and every chat, with dates and both sides of the conversation.
+- **Character.AI data export** — the ZIP, locked or not, or the JSON files inside it: the characters you created and
+  the messages of every chat, with dates.
 - **Character cards** — PNG cards with the card inside (SillyTavern, Chub, JanitorAI, RisuAI, Agnai, Backyard AI) and
   card JSON.
 - **Chat exports** — SillyTavern `.jsonl` chats, WhatsApp and Telegram exports, plain text.
+- **Assistant exports** — the data archives of ChatGPT, Claude, DeepSeek and Grok: every conversation, both sides.
 
 ## Run it yourself
 
@@ -31,7 +39,9 @@ and unzips it with [fflate](https://github.com/101arrowz/fflate).
 ```ts
 import { readImportFile } from './src/lib/parse';
 
-const reading = await readImportFile(file); // a File from <input type="file">
+// file: a File from <input type="file">; password: only for a locked ZIP. Without it a locked file throws an
+// ImportError with the code 'locked', with a wrong one — 'wrong_password'.
+const reading = await readImportFile(file, password);
 if (reading.kind === 'pick') {
   // Character.AI export: reading.pick.characters, reading.pick.chats (messages with role, name, text, time)
 } else if (reading.kind === 'request') {
@@ -45,7 +55,7 @@ The reader is the one [Amavie](https://amavie.ai) uses to bring a character and 
 `src/lib` is mirrored from Amavie's codebase, so fixes land there first. Issues and pull requests are welcome.
 
 Amavie is a universe of AI characters who remember you and live their own lives — chat with them and play roleplay
-scenes on the [web](https://amavie.ai), iOS and Android.
+scenes on the [web](https://amavie.ai) and in the Android app.
 
 ## License
 

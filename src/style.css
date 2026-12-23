@@ -35,6 +35,13 @@ a { color: var(--accent); }
 .drop.over { border-color: var(--accent); }
 .drop input { display: none; }
 .error { color: #b3261e; }
+.locked { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.locked input, .locked button {
+  padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: inherit;
+  font: inherit;
+}
+.locked input { flex: 1 1 240px; min-width: 0; }
+.locked button { border-color: var(--accent); color: var(--accent); cursor: pointer; }
 .sub { color: var(--mut); font-size: 14px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 0; }
 .chips li { padding: 4px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }

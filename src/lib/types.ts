@@ -15,7 +15,8 @@ export type ImportSource = 'character_ai_export' | 'card' | 'chat' | 'text';
 /** Откуда, если узнаётся (charimport `apps` в anima-character); '' — не знаем. */
 export type ImportApp =
     | 'character_ai' | 'cai_tools' | 'sillytavern' | 'chub' | 'janitor' | 'risu'
-    | 'agnai' | 'backyard' | 'tavern' | 'pygmalion' | '';
+    | 'agnai' | 'backyard' | 'tavern' | 'pygmalion'
+    | 'chatgpt' | 'claude' | 'deepseek' | 'grok' | 'gemini' | '';
 
 /** Автор реплики: '' — файл не говорит (выгрузка Character.AI), решает сервис. */
 export type ImportRole = '' | 'user' | 'character';
@@ -142,7 +143,11 @@ export const IMPORT_LIMITS = {
 } as const;
 
 /** Почему файл не прочитался — слова рисует окно (`characterImport.*`). */
-export type ImportErrorCode = 'unreadable' | 'empty' | 'too_large' | 'no_picture';
+/**
+ * `not_given` — файл ни при чём: устройство его не отдало (`zip.ts::bytesOf`). `locked` — архив закрыт паролем, и его
+ * ещё не спросили; `wrong_password` — спросили, не подошёл (`zipLock.ts`).
+ */
+export type ImportErrorCode = 'unreadable' | 'empty' | 'too_large' | 'no_picture' | 'not_given' | 'locked' | 'wrong_password';
 
 export class ImportError extends Error {
     constructor(readonly code: ImportErrorCode, message?: string) {
@@ -155,7 +160,8 @@ export class ImportError extends Error {
 const APP_NAMES: Record<string, string> = {
     character_ai: 'Character.AI', cai_tools: 'Character.AI', sillytavern: 'SillyTavern', chub: 'Chub',
     janitor: 'JanitorAI', risu: 'RisuAI', agnai: 'Agnai', backyard: 'Backyard AI', tavern: 'TavernAI',
-    pygmalion: 'Pygmalion',
+    pygmalion: 'Pygmalion', chatgpt: 'ChatGPT', claude: 'Claude', deepseek: 'DeepSeek', grok: 'Grok',
+    gemini: 'Gemini',
 };
 
 /** Имя приложения для строк «From …»; '' — не знаем. */

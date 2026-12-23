@@ -2,6 +2,8 @@
 // Edit it in Amavie's codebase; this copy is regenerated on every sync.
 import { inflateSync } from 'fflate';
 import { ImportError } from './types';
+import { rememberZipPassword, zipPasswordOf } from './zipKeys';
+import { crc32, unlockBytes, type ZipLock } from './zipLock';
 
 /**
  * Архив переноса читается С ДИСКА кусками, а не целиком в память: выгрузка
@@ -19,6 +21,9 @@ export type ZipEntry = {
     size: number;
     /** Начало локального заголовка записи в файле. */
     offset: number;
+    crc: number;
+    /** Запись закрыта паролем: чем (`zipLock.ts`). */
+    lock?: ZipLock;
 };
 
 const SIG_EOCD = 0x06054b50;
@@ -32,15 +37,47 @@ const u16 = (b: Uint8Array, i: number) => b[i] | (b[i + 1] << 8);
 const u32 = (b: Uint8Array, i: number) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
 const u64 = (b: Uint8Array, i: number) => u32(b, i) + u32(b, i + 4) * 2 ** 32;
 
-/** Байты куска файла (у Blob jsdom и старых WebView нет `arrayBuffer`). */
-export async function bytesOf(blob: Blob): Promise<Uint8Array> {
-    if (typeof blob.arrayBuffer === 'function') return new Uint8Array(await blob.arrayBuffer());
+function readBlob(blob: Blob): Promise<ArrayBuffer> {
+    // У Blob jsdom и старых WebView нет `arrayBuffer`.
+    if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer();
     return new Promise((resolve, reject) => {
         const r = new FileReader();
-        r.onload = () => resolve(new Uint8Array(r.result as ArrayBuffer));
+        r.onload = () => resolve(r.result as ArrayBuffer);
         r.onerror = () => reject(r.error);
         r.readAsArrayBuffer(blob);
     });
+}
+
+/** Имена ошибок чтения, которыми браузер говорит: файла нет, он сменился после выбора, доступ к нему отозван. */
+const NOT_GIVEN = new Set(['NotFoundError', 'NotReadableError', 'SecurityError']);
+
+/**
+ * Байты куска файла. Устройство не отдало выбранный файл (он в облаке и ещё не скачан, его пересохранили или унесли) —
+ * `not_given`: разбирать нечего, поможет выбрать файл заново, а не другой вид файла.
+ */
+export async function bytesOf(blob: Blob): Promise<Uint8Array> {
+    try {
+        return new Uint8Array(await readBlob(blob));
+    } catch (e) {
+        if (NOT_GIVEN.has((e as { name?: string } | null)?.name ?? '')) throw new ImportError('not_given', String(e));
+        throw e;
+    }
+}
+
+/** Сколько ждать перед повтором: файл из облака телефон докачивает, расширение браузера — досохраняет. */
+export const READ_RETRY_MS: readonly number[] = [400, 1500];
+
+/** Первые байты выбранного файла — с них начинается любой разбор. Отдаёт его устройство не всегда сразу: читаем ещё дважды. */
+export async function firstBytes(file: Blob, n: number): Promise<Uint8Array> {
+    for (const wait of READ_RETRY_MS) {
+        try {
+            return await bytesOf(file.slice(0, n));
+        } catch (e) {
+            if (!(e instanceof ImportError) || e.code !== 'not_given') throw e;
+            await new Promise((r) => setTimeout(r, wait));
+        }
+    }
+    return bytesOf(file.slice(0, n));
 }
 
 /** ZIP ли это по первым байтам. */
@@ -50,7 +87,9 @@ export function isZip(b: Uint8Array): boolean {
 
 const utf8 = new TextDecoder('utf-8');
 
-/** Записи архива (без папок и зашифрованных); `maxEntries` — потолок записей. */
+const AES_KEY_BYTES = { 1: 16, 2: 24, 3: 32 } as const;
+
+/** Записи архива (без папок); `maxEntries` — потолок записей. Закрытая паролем несёт `lock`. */
 export async function zipEntries(file: Blob, maxEntries: number): Promise<ZipEntry[]> {
     // Конец каталога: 22 байта + комментарий до 64 КБ, перед ним — указатель ZIP64.
     const tailLen = Math.min(file.size, 22 + 0xffff + 20);
@@ -83,7 +122,10 @@ export async function zipEntries(file: Blob, maxEntries: number): Promise<ZipEnt
     for (let n = 0; n < count && p + 46 <= cd.length; n++) {
         if (u32(cd, p) !== SIG_CENTRAL) throw new ImportError('unreadable');
         const flags = u16(cd, p + 8);
-        const method = u16(cd, p + 10);
+        let method = u16(cd, p + 10);
+        const time = u16(cd, p + 12);
+        const crc = u32(cd, p + 16);
+        let aes: 16 | 24 | 32 | undefined;
         let compressedSize = u32(cd, p + 20);
         let size = u32(cd, p + 24);
         const nameLen = u16(cd, p + 28);
@@ -103,11 +145,20 @@ export async function zipEntries(file: Blob, maxEntries: number): Promise<ZipEnt
                 if (compressedSize === U32_MAX && f + 8 <= e + 4 + len) { compressedSize = u64(cd, f); f += 8; }
                 if (offset === U32_MAX && f + 8 <= e + 4 + len) { offset = u64(cd, f); }
             }
+            // Поле AES WinZip: сила ключа и способ сжатия — в заголовке записи вместо него стоит 99.
+            if (id === 0x9901 && len >= 7) {
+                aes = AES_KEY_BYTES[cd[e + 8] as keyof typeof AES_KEY_BYTES];
+                method = u16(cd, e + 9);
+            }
             e += 4 + len;
         }
         p = extraEnd + commentLen;
-        if (name.endsWith('/') || (flags & 1) !== 0) continue;
-        out.push({ name, method, compressedSize, size, offset });
+        if (name.endsWith('/')) continue;
+        const lock: ZipLock | undefined = (flags & 1) === 0 ? undefined
+            : aes ? { kind: 'aes', keyBytes: aes }
+                : (flags & 0x40) !== 0 || method === 99 ? { kind: 'unknown' }
+                    : { kind: 'classic', checks: [crc >>> 24, time >>> 8] };
+        out.push({ name, method, compressedSize, size, offset, crc, ...(lock ? { lock } : {}) });
     }
     return out;
 }
@@ -118,10 +169,14 @@ async function dataStart(file: Blob, e: ZipEntry): Promise<number> {
     return e.offset + 30 + u16(h, 26) + u16(h, 28);
 }
 
-/** Байты записи (распакованные). */
-export async function zipRead(file: Blob, e: ZipEntry): Promise<Uint8Array> {
+/** Байты записи (распакованные). Закрытой нужен пароль — тот, что вернул `zipPassword`. */
+export async function zipRead(file: Blob, e: ZipEntry, password?: string): Promise<Uint8Array> {
     const start = await dataStart(file, e);
-    const raw = await bytesOf(file.slice(start, start + e.compressedSize));
+    let raw = await bytesOf(file.slice(start, start + e.compressedSize));
+    if (e.lock) {
+        if (password === undefined) throw new ImportError('locked');
+        raw = await unlockBytes(raw, e.lock, password);
+    }
     if (e.method === 0) return raw;
     if (e.method === 8) {
         try {
@@ -133,11 +188,39 @@ export async function zipRead(file: Blob, e: ZipEntry): Promise<Uint8Array> {
     throw new ImportError('unreadable');
 }
 
-/** Запись файлом: несжатая — куском архива без копии, сжатая — распакованной. */
-export async function zipBlob(file: Blob, e: ZipEntry, type: string): Promise<Blob> {
-    if (e.method === 0) {
+/**
+ * Пароль, которым архив открывается; нет закрытых записей — не нужен. Спрошенный пробуется на самой маленькой из них
+ * (пустая не в счёт: сверить в ней нечего, и чужой пароль сошёл бы за верный): строчными без пробелов по краям (почта,
+ * набранная с большой буквы, — самый частый промах), затем как набран. Не спросили — `locked`, не подошёл —
+ * `wrong_password`. Подошедший помнит вкладка (`zipKeys.ts`).
+ */
+export async function zipPassword(file: Blob, entries: ZipEntry[], typed = zipPasswordOf(file)): Promise<string | undefined> {
+    const locked = entries.filter((e) => e.lock).sort((a, b) => a.compressedSize - b.compressedSize);
+    if (locked.length === 0) return undefined;
+    const probe = locked.find((e) => e.size > 0) ?? locked[0];
+    if (probe.lock?.kind === 'unknown') throw new ImportError('unreadable');
+    if (typed === undefined) throw new ImportError('locked');
+    for (const password of new Set([typed.trim().toLowerCase(), typed.trim(), typed])) {
+        if (!password) continue;
+        try {
+            const bytes = await zipRead(file, probe, password);
+            // У AE-2 суммы в каталоге нет — там за пароль отвечает подпись записи.
+            if (probe.crc !== 0 && crc32(bytes) !== probe.crc) continue;
+            rememberZipPassword(file, password);
+            return password;
+        } catch (e) {
+            // Проверочный байт обычного шифрования сходится у одного чужого пароля из 128 — тогда не распакуется сама запись.
+            if (!(e instanceof ImportError) || e.code === 'not_given') throw e;
+        }
+    }
+    throw new ImportError('wrong_password');
+}
+
+/** Запись файлом: открытая несжатая — куском архива без копии, остальные — распакованными. */
+export async function zipBlob(file: Blob, e: ZipEntry, type: string, password?: string): Promise<Blob> {
+    if (e.method === 0 && !e.lock) {
         const start = await dataStart(file, e);
         return file.slice(start, start + e.size, type);
     }
-    return new Blob([(await zipRead(file, e)) as BlobPart], { type });
+    return new Blob([(await zipRead(file, e, password)) as BlobPart], { type });
 }

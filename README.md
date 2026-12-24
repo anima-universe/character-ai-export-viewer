@@ -17,6 +17,9 @@ browser, and the password never leaves your device.
 
 - **Character.AI data export** — the ZIP, locked or not, or the JSON files inside it: the characters you created and
   the messages of every chat, with dates.
+- **Perchance AI chats** — the whole export of AI Character Chat (`.json.gz` or `.json`), one chat (`.json` or `.txt`),
+  the emergency copy of a chat that no longer loads (`.cbor.gz`) and the saved chat of the simpler chat pages. Which
+  button saves what, and the same viewer online: [amavie.ai/perchance-export](https://amavie.ai/perchance-export).
 - **Character cards** — PNG cards with the card inside (SillyTavern, Chub, JanitorAI, RisuAI, Agnai, Backyard AI) and
   card JSON.
 - **Chat exports** — SillyTavern `.jsonl` chats, WhatsApp and Telegram exports, plain text.

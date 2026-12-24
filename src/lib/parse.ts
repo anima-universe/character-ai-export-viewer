@@ -2,15 +2,17 @@
 // Edit it in Amavie's codebase; this copy is regenerated on every sync.
 import { assistantChatsOf, chatsInOrder, isAssistantChatFile, type AssistantApp, type AssistantChats } from './assistants';
 import { clipBytes } from './bundle';
+import { cborValue, isCborExport } from './cbor';
 import { isObj, str, timeOf, type Msg, type Obj } from './fields';
 import { pastedChatOf } from './pastedChat';
+import { perchanceExportOf, perchanceFileCharacter, perchanceTextOf } from './perchance';
 import { cardJsonFromPng, isPng } from './png';
 import {
     IMPORT_LIMITS, ImportError,
     type ImportApp, type ImportChat, type ImportMessage, type ImportRequest, type ImportRole,
 } from './types';
 import { baseName, mediaKindByName, mediaTypeByName, type MediaKind, type VoiceNoteCandidate, type VoiceNoteHint } from './media';
-import { bytesOf, firstBytes, isZip, zipBlob, zipEntries, zipPassword, zipRead, type ZipEntry } from './zip';
+import { bytesOf, firstBytes, gunzip, isGzip, isZip, zipBlob, zipEntries, zipPassword, zipRead, type ZipEntry } from './zip';
 
 /**
  * Разбор файла переноса В БРАУЗЕРЕ (CHARACTER_IMPORT_PLAN §2): формат узнаётся
@@ -28,6 +30,8 @@ import { bytesOf, firstBytes, isZip, zipBlob, zipEntries, zipPassword, zipRead, 
  *    (`SKILL.md` — бывший Gem или свой GPT);
  *  - выгрузка помощника (ChatGPT, Claude, DeepSeek, Grok — `assistants.ts`):
  *    человек называет один разговор;
+ *  - выгрузка Perchance (`perchance.ts`; обычно сжата gzip, аварийная — ещё и
+ *    двоичная, `cbor.ts`): персонажи и чаты, один чат или его текст;
  *  - переписка: SillyTavern `.jsonl`, Oobabooga (`visible` парами), WhatsApp
  *    (`_chat.txt`), Telegram (`result.json`), массив сообщений любого вида,
  *    разговор, скопированный со страницы помощника (`pastedChat.ts`);
@@ -333,9 +337,9 @@ function namesOf(msgs: Msg[]): string[] {
 /**
  * Персонаж выгрузки: `record` — его запись (карточка для переноса), `own` — это персонаж самого человека, с определением.
  * Официальная выгрузка отдаёт записи только своих персонажей; файл расширения — и чужих, какими их показывает сайт,
- * и говорит, чей персонаж, полем `mine`.
+ * и говорит, чей персонаж, полем `mine`. `face` — картинка, лежащая в самом файле (`perchance.ts::pictureOf`).
  */
-export type PickCharacter = { name: string; record?: Obj; own?: boolean };
+export type PickCharacter = { name: string; record?: Obj; own?: boolean; face?: string };
 /**
  * Групповой чат (у Character.AI — «комната»; в файле нашего расширения — `group_chats`): название, его персонажи и
  * сколько реплик в нём написали ДРУГИЕ люди (`others`).
@@ -345,16 +349,24 @@ export type PickCharacter = { name: string; record?: Obj; own?: boolean };
  * устройство не покидают: в запрос идут только строки хозяина аккаунта и персонажей (`Msg.other`).
  */
 export type PickGroup = { title: string; characters: string[]; others: number };
-/** `title` — как разговор назван в приложении, `gpt` — его вёл свой GPT человека (оба — у выгрузки помощника, `assistants.ts`). */
+/** Картинка, лежащая в самом файле (`data:image/…`), и номер реплики, под которой она стоит. */
+export type PickPicture = { after: number; url: string };
+/**
+ * `title` — как разговор назван в приложении, `gpt` — его вёл свой GPT человека (`assistants.ts`); `who` — номер персонажа
+ * выгрузки, с которым этот разговор (файл назвал его сам — имена бывают одинаковыми), `facts` — что человек велел
+ * персонажу помнить в этом разговоре, `pictures` — картинки, которые он сохранил в чате: их видит только просмотрщик, в
+ * перенос они не идут (всё это — `perchance.ts`).
+ */
 export type PickChat = {
     id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[];
-    group?: PickGroup; title?: string; gpt?: boolean;
+    group?: PickGroup; title?: string; gpt?: boolean; who?: number; facts?: string[]; pictures?: PickPicture[];
 };
 
-/** `app` — выгрузка помощника: персонажей в ней нет, выбирают разговор. */
+/** `app` — выгрузка помощника: персонажей в ней нет, выбирают разговор. `from` — чьи персонажи; нет — Character.AI. */
 export type ImportPick = {
     file: string;
     app?: AssistantApp;
+    from?: 'perchance';
     characters: PickCharacter[];
     chats: PickChat[];
 };
@@ -464,15 +476,20 @@ export function pickRequest(pick: ImportPick, character: PickCharacter | null, c
         return assistantRequest(pick.app, chat, pick.file);
     }
     const solo = chat && !chat.group ? chat : null;
-    const names = [character?.name, ...pick.characters.map((c) => c.name), ...(solo?.names || [])]
+    // Имена остальных персонажей — подсказка там, где файл не говорит, кто написал реплику (официальная выгрузка).
+    const names = [character?.name, ...(pick.from ? [] : pick.characters.map((c) => c.name)), ...(solo?.names || [])]
         .filter((n): n is string => !!n)
         .filter((n, i, a) => a.indexOf(n) === i)
         .slice(0, 5);
     let card = character?.record ? JSON.stringify(character.record) : '';
     if (encoder.encode(card).length > IMPORT_LIMITS.cardJsonBytes) card = '';
-    const req: ImportRequest = { source: 'character_ai_export', app: 'character_ai', file_name: pick.file, character_names: names };
+    const req: ImportRequest = {
+        ...(pick.from ? { source: card ? 'card' : 'chat', app: pick.from } : { source: 'character_ai_export', app: 'character_ai' }),
+        file_name: pick.file, character_names: names,
+    };
     if (card) req.card_json = card;
-    if (solo) req.chat = chatOf(solo.messages, solo.first);
+    if (solo) req.chat = chatOf(solo.messages, solo.title || solo.first);
+    if (solo?.facts) req.text = clipBytes(solo.facts.join('\n'), IMPORT_LIMITS.textBytes);
     if (!req.card_json && !req.chat) throw new ImportError('empty');
     return req;
 }
@@ -558,8 +575,10 @@ function pastedRequest(text: string, fileName?: string): ImportRequest | null {
     };
 }
 
-/** Вставленное в поле — переписка (с помощником, из WhatsApp)? null — это описание персонажа, оно едет текстом. */
+/** Вставленное в поле — переписка (с помощником, из Perchance, из WhatsApp)? null — это описание персонажа, оно едет текстом. */
 export function pastedChatRequest(text: string): ImportRequest | null {
+    const marked = perchanceTextOf(text);
+    if (marked) return chatRequest(marked, '', 'perchance');
     const talk = pastedRequest(text);
     if (talk) return talk;
     const wa = whatsAppOf(text.trim());
@@ -568,6 +587,13 @@ export function pastedChatRequest(text: string): ImportRequest | null {
 
 const withHints = (hints: Record<string, VoiceNoteHint>) => (Object.keys(hints).length > 0 ? { hints } : {});
 
+/** Выгрузка Perchance → выбор персонажа и чата; null — это не она. */
+function perchancePick(value: unknown, fileName: string): ImportReading | null {
+    const pick = perchanceExportOf(value);
+    if (pick && pick.chats.length === 0 && pick.characters.length === 0) throw new ImportError('empty');
+    return pick && { kind: 'pick', pick: { ...pick, file: fileName } };
+}
+
 /** Текст файла (не архив и не PNG) → запрос, выбор или только подсказки о записях. */
 export function readImportText(text: string, fileName: string): ImportReading {
     const t = text.replace(/^﻿/, '').trim();
@@ -575,6 +601,8 @@ export function readImportText(text: string, fileName: string): ImportReading {
     if (t.startsWith('{') || t.startsWith('[')) {
         const value = parseJsonLoose(t);
         if (value !== undefined) {
+            const perchance = perchancePick(value, fileName);
+            if (perchance) return perchance;
             const talks = assistantChatsOf(value);
             if (talks) {
                 // Один разговор, сохранённый файлом, выбирать не из чего.
@@ -600,6 +628,8 @@ export function readImportText(text: string, fileName: string): ImportReading {
         const st = sillyTavernOf(t);
         if (st) return { kind: 'request', request: chatRequest(st.messages, fileName, 'sillytavern', st.character) };
     }
+    const marked = perchanceTextOf(t);
+    if (marked) return { kind: 'request', request: chatRequest(marked, fileName, 'perchance', perchanceFileCharacter(fileName)) };
     const talk = pastedRequest(t, fileName);
     if (talk) return { kind: 'request', request: talk };
     const wa = whatsAppOf(t);
@@ -642,7 +672,8 @@ function decodeText(b: Uint8Array, fatal: boolean): string {
 /** Байты файла (не архив) → запрос или выбор; архив — `readImportArchive`. */
 export async function readImportBytes(bytes: Uint8Array, fileName: string): Promise<ImportReading> {
     if (isZip(bytes)) return readImportArchive(new Blob([bytes as BlobPart]), fileName);
-    if (bytes.length > IMPORT_LIMITS.fileBytes) throw new ImportError('too_large');
+    if (isGzip(bytes)) return readImportBytes(gunzip(bytes), fileName.replace(/\.gz$/i, ''));
+    if (bytes.length > IMPORT_LIMITS.unzippedBytes) throw new ImportError('too_large');
     if (isPng(bytes)) {
         const json = cardJsonFromPng(bytes);
         if (!json) throw new ImportError('no_picture');
@@ -652,6 +683,10 @@ export async function readImportBytes(bytes: Uint8Array, fileName: string): Prom
             request: cardRequest(json, card?.name || '', card?.app || '', fileName),
             picture: new Blob([bytes as BlobPart], { type: 'image/png' }),
         };
+    }
+    if (isCborExport(bytes)) {
+        const reading = perchancePick(cborValue(bytes), fileName);
+        if (reading) return reading;
     }
     let text: string;
     try {

@@ -183,7 +183,7 @@ function chatOfAssistant(v: unknown): { app: AssistantApp; id: string; title: st
  * 🔴 Порядок реплик — порядок ветки, а время только подтягивается вперёд: разговор сортируют по времени и здесь
  * (`chatOf`), и на сервере, и расхождение часов на секунду поменяло бы вопрос с ответом местами.
  */
-function inOrder(lines: Msg[]): Msg[] {
+export function inOrder(lines: Msg[]): Msg[] {
     let last = 0;
     return lines.map((m) => {
         last = Math.max(last, m.at);

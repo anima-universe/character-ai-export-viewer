@@ -16,7 +16,7 @@ export type ImportSource = 'character_ai_export' | 'card' | 'chat' | 'text';
 export type ImportApp =
     | 'character_ai' | 'cai_tools' | 'sillytavern' | 'chub' | 'janitor' | 'risu'
     | 'agnai' | 'backyard' | 'tavern' | 'pygmalion'
-    | 'chatgpt' | 'claude' | 'deepseek' | 'grok' | 'gemini' | '';
+    | 'chatgpt' | 'claude' | 'deepseek' | 'grok' | 'gemini' | 'perchance' | '';
 
 /** Автор реплики: '' — файл не говорит (выгрузка Character.AI), решает сервис. */
 export type ImportRole = '' | 'user' | 'character';
@@ -161,7 +161,7 @@ const APP_NAMES: Record<string, string> = {
     character_ai: 'Character.AI', cai_tools: 'Character.AI', sillytavern: 'SillyTavern', chub: 'Chub',
     janitor: 'JanitorAI', risu: 'RisuAI', agnai: 'Agnai', backyard: 'Backyard AI', tavern: 'TavernAI',
     pygmalion: 'Pygmalion', chatgpt: 'ChatGPT', claude: 'Claude', deepseek: 'DeepSeek', grok: 'Grok',
-    gemini: 'Gemini',
+    gemini: 'Gemini', perchance: 'Perchance',
 };
 
 /** Имя приложения для строк «From …»; '' — не знаем. */

@@ -1,8 +1,8 @@
 {
   "name": "character-ai-export-viewer",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Open a Character.AI data export in your browser and read your characters and chats. Nothing is uploaded.",
+  "description": "Open a Character.AI data export or a saved Perchance chat in your browser and read your characters and chats. Nothing is uploaded.",
   "license": "MIT",
   "homepage": "https://amavie.ai/character-ai-export",
   "type": "module",

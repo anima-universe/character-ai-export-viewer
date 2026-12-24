@@ -1,7 +1,7 @@
 // Mirrored from Amavie (amavie.ai) — the reader behind amavie.ai/character-ai-export.
 // Edit it in Amavie's codebase; this copy is regenerated on every sync.
-import { inflateSync } from 'fflate';
-import { ImportError } from './types';
+import { gunzipSync, inflateSync } from 'fflate';
+import { IMPORT_LIMITS, ImportError } from './types';
 import { rememberZipPassword, zipPasswordOf } from './zipKeys';
 import { crc32, unlockBytes, type ZipLock } from './zipLock';
 
@@ -83,6 +83,21 @@ export async function firstBytes(file: Blob, n: number): Promise<Uint8Array> {
 /** ZIP ли это по первым байтам. */
 export function isZip(b: Uint8Array): boolean {
     return b.length >= 4 && u32(b, 0) === SIG_LOCAL;
+}
+
+/** Сжат ли файл gzip (`….json.gz` — выгрузка Perchance по умолчанию). */
+export function isGzip(b: Uint8Array): boolean {
+    return b.length >= 18 && b[0] === 0x1f && b[1] === 0x8b && b[2] === 8;
+}
+
+/** Файл из gzip. Последние четыре байта — его размер: больше потолка не распаковываем вовсе. */
+export function gunzip(b: Uint8Array): Uint8Array {
+    if (u32(b, b.length - 4) > IMPORT_LIMITS.unzippedBytes) throw new ImportError('too_large');
+    try {
+        return gunzipSync(b);
+    } catch {
+        throw new ImportError('unreadable');
+    }
 }
 
 const utf8 = new TextDecoder('utf-8');

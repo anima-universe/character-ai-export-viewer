@@ -1,5 +1,6 @@
 // The page around the reader: pick a file, show what is in it. Everything here runs in this browser; the reader
 // (`./lib`) never sends the file anywhere.
+import { plainLine, writtenParts } from './lib/asides';
 import { readImportFile, type ImportPick, type PickChat } from './lib/parse';
 import { ImportError, importAppName, type ImportRequest } from './lib/types';
 
@@ -12,7 +13,9 @@ const errorBox = document.getElementById('error') as HTMLParagraphElement;
 const result = document.getElementById('result') as HTMLElement;
 
 const ERRORS: Record<string, string> = {
-  unreadable: 'This file could not be read. Pick the ZIP or a JSON file from your Character.AI data export.',
+  unreadable:
+    'This file could not be read. Pick the ZIP or a JSON file from your Character.AI data export, or the file you saved ' +
+    'from a Perchance chat.',
   empty: 'No characters or chats were found in this file.',
   too_large: 'This file is too large to open here.',
   no_picture: 'This picture has no character card inside.',
@@ -42,12 +45,28 @@ function showError(message: string): void {
   errorBox.hidden = false;
 }
 
+/** `*asides*` in italics and `**words**` in bold, the way the chat itself showed them. */
+function written(text: string): HTMLElement {
+  const box = el('p', 'text');
+  for (const part of writtenParts(text)) {
+    let node: Node = document.createTextNode(part.text);
+    for (const tag of [part.strong && 'strong', part.em && 'em'] as const) {
+      if (!tag) continue;
+      const wrap = document.createElement(tag);
+      wrap.append(node);
+      node = wrap;
+    }
+    box.append(node);
+  }
+  return box;
+}
+
 function messagesView(lines: Line[]): HTMLElement {
   const list = el('ol', 'messages');
   for (const line of lines) {
     const item = el('li', line.role === 'user' ? 'msg me' : 'msg');
     const meta = el('div', 'meta', [line.name, when(line.at)].filter(Boolean).join(' · '));
-    item.append(meta, el('p', 'text', line.text));
+    item.append(meta, written(line.text));
     list.append(item);
   }
   return list;
@@ -76,7 +95,7 @@ function renderPick(pick: ImportPick): void {
     button.append(
       el('strong', '', chatTitle(chat)),
       el('span', 'sub', [`${chat.count} messages`, span(chat.firstAt, chat.lastAt)].filter(Boolean).join(' · ')),
-      el('span', 'first', chat.first),
+      el('span', 'first', plainLine(chat.first)),
     );
     button.addEventListener('click', () => {
       for (const b of list.querySelectorAll('button')) b.classList.toggle('on', b === button);

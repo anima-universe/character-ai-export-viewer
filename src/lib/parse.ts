@@ -352,14 +352,14 @@ export type PickGroup = { title: string; characters: string[]; others: number };
 /** Картинка, лежащая в самом файле (`data:image/…`), и номер реплики, под которой она стоит. */
 export type PickPicture = { after: number; url: string };
 /**
- * `title` — как разговор назван в приложении, `gpt` — его вёл свой GPT человека (`assistants.ts`); `who` — номер персонажа
- * выгрузки, с которым этот разговор (файл назвал его сам — имена бывают одинаковыми), `facts` — что человек велел
+ * `title` — как разговор назван в приложении, `gpt` — его вёл свой GPT человека, `gptId` — который (`assistants.ts`);
+ * `who` — номер персонажа выгрузки, с которым этот разговор (файл назвал его сам — имена бывают одинаковыми), `facts` — что человек велел
  * персонажу помнить в этом разговоре, `pictures` — картинки, которые он сохранил в чате: их видит только просмотрщик, в
  * перенос они не идут (всё это — `perchance.ts`).
  */
 export type PickChat = {
     id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[];
-    group?: PickGroup; title?: string; gpt?: boolean; who?: number; facts?: string[]; pictures?: PickPicture[];
+    group?: PickGroup; title?: string; gpt?: boolean; gptId?: string; who?: number; facts?: string[]; pictures?: PickPicture[];
 };
 
 /** `app` — выгрузка помощника: персонажей в ней нет, выбирают разговор. `from` — чьи персонажи; нет — Character.AI. */
@@ -494,12 +494,42 @@ export function pickRequest(pick: ImportPick, character: PickCharacter | null, c
     return req;
 }
 
-/** Части одной выгрузки помощника, выбранные отдельными файлами (`conversations-000.json`…), — один выбор; прочих выгрузок берётся первая. */
+/**
+ * Персонажи нескольких выгрузок одного приложения: тот же герой — одной строкой, `place` — его номер в общем списке по
+ * номеру в своём файле. Тёзки одного файла — разные герои (копия персонажа — тоже персонаж) и между собой не сливаются.
+ */
+function joinCharacters(parts: ImportPick[]): { characters: PickCharacter[]; place: number[][] } {
+    const characters: PickCharacter[] = [];
+    const place = parts.map((part) => {
+        const room = new Set(characters.keys());
+        return part.characters.map((c) => {
+            const name = c.name.trim().toLowerCase();
+            const twins = [...room].filter((i) => characters[i].name.trim().toLowerCase() === name);
+            const record = JSON.stringify(c.record);
+            const at = twins.find((i) => JSON.stringify(characters[i].record) === record) ?? twins[0];
+            if (at === undefined) return characters.push(c) - 1;
+            room.delete(at);
+            // Запись персонажа знает не каждый файл, а «свой он или чужой» — тем более: берётся та, что знает больше.
+            if ((c.record && !characters[at].record) || (c.own && !characters[at].own)) characters[at] = { ...characters[at], ...c };
+            return at;
+        });
+    });
+    return { characters, place };
+}
+
+/**
+ * Выгрузки одного приложения, выбранные отдельными файлами, — один выбор: части выгрузки помощника
+ * (`conversations-000.json`…), файлы расширения Character.AI, чаты Perchance. Приложений несколько — берётся первое: герой
+ * один, и он из одного места.
+ */
 export function joinPicks(picks: ImportPick[]): ImportPick | null {
     const first = picks[0];
     if (!first) return null;
-    const parts = first.app ? picks.filter((p) => p.app === first.app) : [first];
-    return parts.length === 1 ? first : { ...first, chats: chatsInOrder(parts.flatMap((p) => p.chats)) };
+    const parts = picks.filter((p) => p.app === first.app && p.from === first.from);
+    if (parts.length === 1) return first;
+    const { characters, place } = joinCharacters(parts);
+    const chats = parts.flatMap((p, n) => p.chats.map((c) => (c.who === undefined ? c : { ...c, who: place[n][c.who] })));
+    return { ...first, file: [...new Set(parts.map((p) => p.file))].join(', ').slice(0, 200), characters, chats: chatsInOrder(chats) };
 }
 
 // ── Файл ────────────────────────────────────────────────────────────────────

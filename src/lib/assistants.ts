@@ -158,23 +158,27 @@ function grokLines(responses: unknown[]): Msg[] {
 
 // ── Разговоры выгрузки ──────────────────────────────────────────────────────
 
-/** Свой GPT — не обычный чат и не проект (`g-p-…`); до 2025 года вид не писали, только номер. */
-function isCustomGpt(v: Obj): boolean {
+/**
+ * Свой GPT — не обычный чат и не проект (`g-p-…`); до 2025 года вид не писали, только номер. По номеру (`gptId`) узнаются
+ * его другие разговоры — разговоры с тем же героем (`moreChats.ts`).
+ */
+function customGpt(v: Obj): { gpt: boolean; gptId: string } {
     const kind = str(v.gizmo_type);
-    return kind ? kind === 'gpt' : /^g-(?!p-)/.test(str(v.gizmo_id));
+    const gpt = kind ? kind === 'gpt' : /^g-(?!p-)/.test(str(v.gizmo_id));
+    return { gpt, gptId: gpt ? str(v.gizmo_id) || str(v.conversation_template_id) : '' };
 }
 
 /** Один разговор помощника любого вида; null — это не он. */
-function chatOfAssistant(v: unknown): { app: AssistantApp; id: string; title: string; gpt: boolean; lines: Msg[] } | null {
+function chatOfAssistant(v: unknown): { app: AssistantApp; id: string; title: string; gpt?: boolean; gptId?: string; lines: Msg[] } | null {
     if (isTree(v)) {
-        return { ...treeChat(v), id: str(v.conversation_id) || str(v.id), title: str(v.title).trim(), gpt: isCustomGpt(v) };
+        return { ...treeChat(v), id: str(v.conversation_id) || str(v.id), title: str(v.title).trim(), ...customGpt(v) };
     }
     if (!isObj(v)) return null;
     if (Array.isArray(v.chat_messages)) {
-        return { app: 'claude', id: str(v.uuid), title: str(v.name).trim(), gpt: false, lines: claudeLines(v.chat_messages.filter(isObj)) };
+        return { app: 'claude', id: str(v.uuid), title: str(v.name).trim(), lines: claudeLines(v.chat_messages.filter(isObj)) };
     }
     if (isObj(v.conversation) && Array.isArray(v.responses)) {
-        return { app: 'grok', id: str(v.conversation.id), title: str(v.conversation.title).trim(), gpt: false, lines: grokLines(v.responses) };
+        return { app: 'grok', id: str(v.conversation.id), title: str(v.conversation.title).trim(), lines: grokLines(v.responses) };
     }
     return null;
 }
@@ -216,7 +220,7 @@ export function assistantChatsOf(value: unknown): AssistantChats | null {
             id: talk.id || `${talk.title}:${messages[0].at}:${i}`, count: messages.length,
             firstAt: messages[0].at, lastAt: messages[messages.length - 1].at,
             first: messages[0].text.slice(0, 160), names: [], messages,
-            ...(talk.title ? { title: talk.title } : {}), ...(talk.gpt ? { gpt: true } : {}),
+            ...(talk.title ? { title: talk.title } : {}), ...(talk.gpt ? { gpt: true } : {}), ...(talk.gptId ? { gptId: talk.gptId } : {}),
         });
     });
     return app ? { app, chats: chatsInOrder(chats) } : null;

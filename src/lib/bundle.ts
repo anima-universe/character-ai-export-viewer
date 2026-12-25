@@ -9,7 +9,8 @@ import { baseName, IMPORT_MEDIA_LIMITS, pickVoiceNotes, type MediaKind, type Voi
  * ОДИН разговор вместе (anima-character `charimport.Prepare`), поэтому
  * окно собирает из всего, что человек принёс, один запрос: карточка — первая
  * узнанная, разговор — тот, что человек выбрал в выгрузке, иначе самый
- * длинный, тексты — подряд в потолке сервиса.
+ * длинный (остальные с тем же героем едут следом, каждый своей сценой, —
+ * `moreChats.ts`), тексты — подряд в потолке сервиса.
  * Записи для агента голоса едут номерами загрузок: свои файлы человека —
  * первыми, голосовые из архивов переписки — после, всего не больше 20.
  */
@@ -26,13 +27,18 @@ export function clipBytes(s: string, max: number): string {
 /** Прочитанный файл: запрос, незнакомый ли это JSON (`loose`) и назвал ли человек этот разговор сам (`picked`). */
 export type RequestPart = { request: ImportRequest; loose?: boolean; picked?: boolean };
 
+/** Чей разговор едет с героем: выбранный человеком, иначе самый длинный. Остальные — `moreChats.ts`. */
+export function mainChatPart(parts: RequestPart[]): RequestPart | undefined {
+    return parts
+        .filter((p) => (p.request.chat?.messages.length || 0) > 0)
+        .sort((a, b) => Number(!!b.picked) - Number(!!a.picked) || (b.request.chat!.total || 0) - (a.request.chat!.total || 0))[0];
+}
+
 /** Один запрос из всех файлов и вставленного текста; null — нечего переносить. */
 export function mergeRequests(parts: RequestPart[], pasted = ''): ImportRequest | null {
     const strictCard = parts.find((p) => !p.loose && p.request.card_json);
     const card = strictCard ?? parts.find((p) => p.request.card_json);
-    const chat = parts
-        .filter((p) => (p.request.chat?.messages.length || 0) > 0)
-        .sort((a, b) => Number(!!b.picked) - Number(!!a.picked) || (b.request.chat!.total || 0) - (a.request.chat!.total || 0))[0];
+    const chat = mainChatPart(parts);
 
     // Тексты: свои тексты файлов, незнакомые JSON рядом с карточкой, вставленное.
     const texts: string[] = [];

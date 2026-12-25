@@ -4,10 +4,11 @@
  * Перенос персонажа из другого приложения (docs/amavie/CHARACTER_IMPORT_PLAN.md).
  *
  * Файл выгрузки разбирается ЗДЕСЬ, в браузере человека: на сервер уходят
- * только карточка и ОДИН выбранный разговор — переписка аккаунта целиком
- * устройство не покидает. Формы ниже — зеркала anima-proto
- * `character.v1.PrepareCharacterImportRequest` / `CharacterImportPreview`
- * (шлюз печатает proto как есть — имена snake_case).
+ * только карточка и разговоры, которые выбрал человек, каждый своим запросом
+ * (`moreChats.ts`), — переписка аккаунта целиком устройство не покидает. Формы
+ * ниже — зеркала anima-proto `character.v1.PrepareCharacterImportRequest`,
+ * `CharacterImportPreview` и `ImportCharacterChat…` (шлюз печатает proto как
+ * есть — имена snake_case).
  */
 
 export type ImportSource = 'character_ai_export' | 'card' | 'chat' | 'text';
@@ -111,6 +112,34 @@ export type ImportPreview = {
     episode_id?: string;
     /** Этот разговор человек уже перенёс, и тот герой жив: второго не создаём, ведём к первому. */
     already?: ImportAlready;
+    /** Этого героя человек уже перенёс, а разговор новый: он продолжается с ним же. Вместе с `already` не приходит. */
+    known_hero?: ImportKnownHero;
+    /** Сколько других разговоров едет с этим переносом (`moreChats.ts`): ждут рождения или уже сценами. */
+    more_chats?: number;
+};
+
+/** Герой, которого человек перенёс раньше (anima-character `ImportKnownHero`). */
+export type ImportKnownHero = { character_id: string; name?: string };
+
+/** Ещё один разговор с героем: к превью (`import_id`) или к герою, который уже есть (`character_id`), — ровно одно из двух. */
+export type ImportChatRequest = {
+    import_id?: string;
+    character_id?: string;
+    app: ImportApp;
+    chat: ImportChat;
+    character_names?: string[];
+};
+
+/**
+ * Что стало с разговором: `waiting` — ждёт рождения героя, `finishing` — сцена ставится, `done` — стоит (`episode_id`);
+ * `done` без сцены — не вышла, разговор можно принести снова. `already` — он уже приезжал, вот его сцена.
+ */
+export type ImportedChat = {
+    id: string;
+    status: 'waiting' | 'finishing' | 'done' | string;
+    character_id?: string;
+    episode_id?: string;
+    already?: boolean;
 };
 
 /** Прежний перенос того же разговора (anima-character `ImportAlready`). */
@@ -140,6 +169,8 @@ export const IMPORT_LIMITS = {
     chatTextBytes: 3 * 1024 * 1024,
     cardJsonBytes: 256 * 1024,
     textBytes: 200 * 1024,
+    /** Сколько других разговоров едет с одним героем (`charimport.MaxMoreChats`): это же число называют страницы. */
+    moreChats: 10,
 } as const;
 
 /** Почему файл не прочитался — слова рисует окно (`characterImport.*`). */

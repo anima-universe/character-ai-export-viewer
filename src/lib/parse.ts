@@ -3,7 +3,8 @@
 import { assistantChatsOf, chatsInOrder, isAssistantChatFile, type AssistantApp, type AssistantChats } from './assistants';
 import { clipBytes } from './bundle';
 import { cborValue, isCborExport } from './cbor';
-import { isObj, str, timeOf, type Msg, type Obj } from './fields';
+import { decodeEntities, isObj, str, timeOf, type Msg, type Obj } from './fields';
+import { janitorBookOf, janitorCardOf, janitorExportOf, janitorLinesOf, janitorTextOf } from './janitor';
 import { pastedChatOf } from './pastedChat';
 import { perchanceExportOf, perchanceFileCharacter, perchanceTextOf } from './perchance';
 import { cardJsonFromPng, isPng } from './png';
@@ -32,6 +33,8 @@ import { bytesOf, firstBytes, gunzip, isGzip, isZip, zipBlob, zipEntries, zipPas
  *    человек называет один разговор;
  *  - выгрузка Perchance (`perchance.ts`; обычно сжата gzip, аварийная — ещё и
  *    двоичная, `cbor.ts`): персонажи и чаты, один чат или его текст;
+ *  - файлы Janitor AI (`janitor.ts`): ответ сайта с одним чатом, сводный файл
+ *    аккаунта, запись персонажа, чат, сохранённый расширением текстом;
  *  - переписка: SillyTavern `.jsonl`, Oobabooga (`visible` парами), WhatsApp
  *    (`_chat.txt`), Telegram (`result.json`), массив сообщений любого вида,
  *    разговор, скопированный со страницы помощника (`pastedChat.ts`);
@@ -96,7 +99,7 @@ export function messageOf(o: unknown): Msg | null {
     const text = str(o.mes) || str(o.raw_content) || textOf(o.text) || str(o.content) || str(o.message) || (cand ? str(cand.raw_content) : '');
     if (!text.trim()) return null;
     let role: ImportRole = '';
-    const human = o.is_user ?? o.is_human ?? o.src__is_human ?? (isObj(o.author) ? o.author.is_human : undefined);
+    const human = o.is_user ?? o.is_human ?? o.src__is_human ?? (isObj(o.author) ? o.author.is_human : undefined) ?? (typeof o.is_bot === 'boolean' ? !o.is_bot : undefined);
     if (typeof human === 'boolean') role = human ? 'user' : 'character';
     else {
         const r = str(o.role).toLowerCase();
@@ -170,6 +173,8 @@ export function sillyTavernOf(text: string): { messages: Msg[]; character: strin
         const m = messageOf(o);
         if (m) out.push(m);
     }
+    // Расширение Janitor AI пишет приветствие персонажа дважды.
+    if (out.length > 1 && out[0].role === out[1].role && out[0].name === out[1].name && out[0].text === out[1].text) out.shift();
     return out.length ? { messages: out, character } : null;
 }
 
@@ -337,9 +342,10 @@ function namesOf(msgs: Msg[]): string[] {
 /**
  * Персонаж выгрузки: `record` — его запись (карточка для переноса), `own` — это персонаж самого человека, с определением.
  * Официальная выгрузка отдаёт записи только своих персонажей; файл расширения — и чужих, какими их показывает сайт,
- * и говорит, чей персонаж, полем `mine`. `face` — картинка, лежащая в самом файле (`perchance.ts::pictureOf`).
+ * и говорит, чей персонаж, полем `mine`. `face` — картинка, лежащая в самом файле (`fields.ts::pictureOf`), `id` — номер
+ * персонажа в приложении: тёзок разных авторов в разных файлах различает только он.
  */
-export type PickCharacter = { name: string; record?: Obj; own?: boolean; face?: string };
+export type PickCharacter = { name: string; id?: string; record?: Obj; own?: boolean; face?: string };
 /**
  * Групповой чат (у Character.AI — «комната»; в файле нашего расширения — `group_chats`): название, его персонажи и
  * сколько реплик в нём написали ДРУГИЕ люди (`others`).
@@ -353,9 +359,9 @@ export type PickGroup = { title: string; characters: string[]; others: number };
 export type PickPicture = { after: number; url: string };
 /**
  * `title` — как разговор назван в приложении, `gpt` — его вёл свой GPT человека, `gptId` — который (`assistants.ts`);
- * `who` — номер персонажа выгрузки, с которым этот разговор (файл назвал его сам — имена бывают одинаковыми), `facts` — что человек велел
- * персонажу помнить в этом разговоре, `pictures` — картинки, которые он сохранил в чате: их видит только просмотрщик, в
- * перенос они не идут (всё это — `perchance.ts`).
+ * `who` — номер персонажа выгрузки, с которым этот разговор (файл назвал его сам — имена бывают одинаковыми), `facts` — что
+ * человек велел персонажу помнить в этом разговоре (`perchance.ts`, `janitor.ts`), `pictures` — картинки, которые он сохранил
+ * в чате: их видит только просмотрщик, в перенос они не идут.
  */
 export type PickChat = {
     id: string; count: number; firstAt: number; lastAt: number; first: string; names: string[]; messages: Msg[];
@@ -366,7 +372,7 @@ export type PickChat = {
 export type ImportPick = {
     file: string;
     app?: AssistantApp;
-    from?: 'perchance';
+    from?: 'perchance' | 'janitor';
     characters: PickCharacter[];
     chats: PickChat[];
 };
@@ -504,7 +510,7 @@ function joinCharacters(parts: ImportPick[]): { characters: PickCharacter[]; pla
         const room = new Set(characters.keys());
         return part.characters.map((c) => {
             const name = c.name.trim().toLowerCase();
-            const twins = [...room].filter((i) => characters[i].name.trim().toLowerCase() === name);
+            const twins = [...room].filter((i) => (c.id && characters[i].id ? characters[i].id === c.id : characters[i].name.trim().toLowerCase() === name));
             const record = JSON.stringify(c.record);
             const at = twins.find((i) => JSON.stringify(characters[i].record) === record) ?? twins[0];
             if (at === undefined) return characters.push(c) - 1;
@@ -519,8 +525,8 @@ function joinCharacters(parts: ImportPick[]): { characters: PickCharacter[]; pla
 
 /**
  * Выгрузки одного приложения, выбранные отдельными файлами, — один выбор: части выгрузки помощника
- * (`conversations-000.json`…), файлы расширения Character.AI, чаты Perchance. Приложений несколько — берётся первое: герой
- * один, и он из одного места.
+ * (`conversations-000.json`…), файлы расширения Character.AI, чаты Perchance и Janitor AI. Приложений несколько — берётся
+ * первое: герой один, и он из одного места.
  */
 export function joinPicks(picks: ImportPick[]): ImportPick | null {
     const first = picks[0];
@@ -541,11 +547,12 @@ export type ArchiveNote = VoiceNoteCandidate & { open: () => Promise<Blob> };
  * Что дал файл: запрос сразу (и картинка облика, если есть), выбор (выгрузка
  * Character.AI или помощника) или только записи (архив голосовых, переписка из одних
  * голосовых). `loose` — незнакомый JSON: сервис прочитает его моделью, а рядом
- * с настоящей карточкой он едет текстом. `hints` — кто прислал записи (по
+ * с настоящей карточкой он едет текстом. `whole` — один сохранённый чат без потолков
+ * переноса: его показывает просмотрщик. `hints` — кто прислал записи (по
  * имени файла), `notes` — записи самого архива.
  */
 export type ImportReading =
-    | { kind: 'request'; request: ImportRequest; picture?: Blob; loose?: boolean; hints?: Record<string, VoiceNoteHint>; notes?: ArchiveNote[] }
+    | { kind: 'request'; request: ImportRequest; picture?: Blob; loose?: boolean; whole?: ImportPick; hints?: Record<string, VoiceNoteHint>; notes?: ArchiveNote[] }
     | { kind: 'pick'; pick: ImportPick; hints?: Record<string, VoiceNoteHint>; notes?: ArchiveNote[] }
     | { kind: 'notes'; hints?: Record<string, VoiceNoteHint>; notes?: ArchiveNote[] };
 
@@ -579,6 +586,8 @@ function chatRequest(msgs: Msg[], fileName: string, app: ImportApp, character?: 
 
 /** JSON-значение файла → запрос; null — не узнали (решит вызывающий). */
 function jsonRequest(value: unknown, raw: string, fileName: string): ImportRequest | null {
+    const record = janitorCardOf(value);
+    if (record) return cardRequest(JSON.stringify(record.card), record.name, 'janitor', fileName);
     const card = cardOf(value);
     if (card) return cardRequest(raw, card.name, card.app, fileName);
     const msgs = largestMessageArray(value);
@@ -617,11 +626,36 @@ export function pastedChatRequest(text: string): ImportRequest | null {
 
 const withHints = (hints: Record<string, VoiceNoteHint>) => (Object.keys(hints).length > 0 ? { hints } : {});
 
-/** Выгрузка Perchance → выбор персонажа и чата; null — это не она. */
-function perchancePick(value: unknown, fileName: string): ImportReading | null {
-    const pick = perchanceExportOf(value);
+/** Выгрузка персонажей и чатов (Perchance, Janitor AI) → выбор; null — это не она. */
+function exportPick(pick: ImportPick | null, fileName: string): ImportReading | null {
     if (pick && pick.chats.length === 0 && pick.characters.length === 0) throw new ImportError('empty');
     return pick && { kind: 'pick', pick: { ...pick, file: fileName } };
+}
+
+/** Один чат, сохранённый файлом: чей он, реплики целиком и кто в нём персонаж ('' — файл не назвал). */
+type SavedChat = { app: 'perchance' | 'janitor' | 'sillytavern'; messages: Msg[]; character: string };
+
+function savedChatOf(t: string, fileName: string): SavedChat | null {
+    const marked = perchanceTextOf(t);
+    if (marked) return { app: 'perchance', messages: marked, character: perchanceFileCharacter(fileName) };
+    const lines = t.startsWith('{') ? sillyTavernOf(t) : null;
+    const said = lines ? janitorLinesOf(lines.messages, fileName) : janitorTextOf(t, fileName);
+    return said ? { app: 'janitor', ...said } : lines && { app: 'sillytavern', ...lines };
+}
+
+function savedReading({ app, messages, character }: SavedChat, fileName: string): ImportReading {
+    const names = (character ? [character] : namesOf(messages)).slice(0, 1);
+    return {
+        kind: 'request', request: chatRequest(messages, fileName, app, character),
+        whole: {
+            file: fileName, ...(app === 'sillytavern' ? {} : { from: app }), characters: names.map((name) => ({ name })),
+            chats: [{
+                // Номера у чата нет, а имя файла у двух чатов с одним персонажем бывает одно.
+                id: `${fileName}-${messages.length}`, count: messages.length, firstAt: messages[0].at, lastAt: messages[messages.length - 1].at,
+                first: messages[0].text.slice(0, 160), names, messages,
+            }],
+        },
+    };
 }
 
 /** Текст файла (не архив и не PNG) → запрос, выбор или только подсказки о записях. */
@@ -631,8 +665,8 @@ export function readImportText(text: string, fileName: string): ImportReading {
     if (t.startsWith('{') || t.startsWith('[')) {
         const value = parseJsonLoose(t);
         if (value !== undefined) {
-            const perchance = perchancePick(value, fileName);
-            if (perchance) return perchance;
+            const own = exportPick(perchanceExportOf(value) ?? janitorExportOf(value), fileName);
+            if (own) return own;
             const talks = assistantChatsOf(value);
             if (talks) {
                 // Один разговор, сохранённый файлом, выбирать не из чего.
@@ -655,13 +689,13 @@ export function readImportText(text: string, fileName: string): ImportReading {
             }
             throw new ImportError('unreadable');
         }
-        const st = sillyTavernOf(t);
-        if (st) return { kind: 'request', request: chatRequest(st.messages, fileName, 'sillytavern', st.character) };
     }
-    const marked = perchanceTextOf(t);
-    if (marked) return { kind: 'request', request: chatRequest(marked, fileName, 'perchance', perchanceFileCharacter(fileName)) };
+    const saved = savedChatOf(t, fileName);
+    if (saved) return savedReading(saved, fileName);
     const talk = pastedRequest(t, fileName);
     if (talk) return { kind: 'request', request: talk };
+    // Оборванный JSON не велик, а испорчен: коротким он ещё едет текстом (модель прочтёт и такую карточку), длинный читать нечем.
+    if (/\.json$/i.test(fileName) && encoder.encode(t).length > IMPORT_LIMITS.textBytes) throw new ImportError('unreadable');
     const wa = whatsAppOf(t);
     if (wa) {
         if (wa.messages.length >= 2) return { kind: 'request', request: chatRequest(wa.messages, fileName, ''), ...withHints(wa.hints) };
@@ -670,23 +704,14 @@ export function readImportText(text: string, fileName: string): ImportReading {
     return { kind: 'request', request: textRequest(t, fileName) };
 }
 
-const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-
 /** Текст документа Word (`word/document.xml`) или OpenDocument (`content.xml`): абзацы — строками. */
 export function documentText(xml: string): string {
-    return xml
+    return decodeEntities(xml
         .replace(/<w:tab\/>|<text:tab\/>/g, '\t')
         .replace(/<w:br\/>|<text:line-break\/>/g, '\n')
         .replace(/<text:s(?:\s+text:c="(\d+)")?\s*\/>/g, (_, n) => ' '.repeat(Math.min(Number(n) || 1, 40)))
         .replace(/<\/w:p>|<\/text:p>|<\/text:h>/g, '\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e: string) => {
-            if (e[0] === '#') {
-                const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-                return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
-            }
-            return XML_ENTITIES[e.toLowerCase()] ?? m;
-        })
+        .replace(/<[^>]+>/g, ''))
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -715,7 +740,7 @@ export async function readImportBytes(bytes: Uint8Array, fileName: string): Prom
         };
     }
     if (isCborExport(bytes)) {
-        const reading = perchancePick(cborValue(bytes), fileName);
+        const reading = exportPick(perchanceExportOf(cborValue(bytes)), fileName);
         if (reading) return reading;
     }
     let text: string;
@@ -772,6 +797,11 @@ export async function readImportArchive(file: Blob, fileName: string, typed?: st
         if (!b) throw new ImportError('too_large');
         return withNotes({ kind: 'request', request: textRequest(documentText(decodeText(b, false)), fileName) });
     }
+
+    // Чат, сохранённый книгой для читалки.
+    const book = entries.find((e) => /(?:^|\/)content\.xhtml$/i.test(e.name));
+    const said = book && janitorBookOf(decodeText((await read(book)) ?? new Uint8Array(), false));
+    if (said) return savedReading({ app: 'janitor', ...said }, fileName);
 
     // Навык помощника: указания персонажу и справочники рядом с ними — его описание.
     const skills = entries.filter((e) => SKILL_FILE.test(e.name));
@@ -830,6 +860,8 @@ export async function readImportArchive(file: Blob, fileName: string, typed?: st
     // текст — только если ничего другого нет.
     let plain: ImportReading | null = null;
     const hints: Record<string, VoiceNoteHint> = {};
+    const picks: ImportPick[] = [];
+    let told: ImportReading | null = null;
     for (const t of texts) {
         let r: ImportReading;
         try {
@@ -838,10 +870,14 @@ export async function readImportArchive(file: Blob, fileName: string, typed?: st
             continue;
         }
         Object.assign(hints, r.hints);
-        if (r.kind === 'notes') continue;
-        if (r.kind === 'pick' || (r.request.source !== 'text' && !r.loose)) return withNotes({ ...r, ...withHints(hints) });
-        plain = plain || r;
+        // Чаты, сохранённые по одному и сложенные в архив, — один выбор, как и выбранные по отдельности.
+        if (r.kind === 'pick') picks.push(r.pick);
+        else if (r.kind === 'request' && r.request.source !== 'text' && !r.loose) told = told || r;
+        else if (r.kind === 'request') plain = plain || r;
     }
+    const joined = joinPicks(picks);
+    if (joined) return withNotes({ kind: 'pick', pick: { ...joined, file: fileName }, ...withHints(hints) });
+    if (told) return withNotes({ ...told, ...withHints(hints) });
     for (const e of entries) {
         if (!/\.png$/i.test(e.name) || e.size > ARCHIVE_PNG_MAX) continue;
         const b = await read(e);

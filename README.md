@@ -20,6 +20,9 @@ browser, and the password never leaves your device.
 - **Perchance AI chats** — the whole export of AI Character Chat (`.json.gz` or `.json`), one chat (`.json` or `.txt`),
   the emergency copy of a chat that no longer loads (`.cbor.gz`) and the saved chat of the simpler chat pages. Which
   button saves what, and the same viewer online: [amavie.ai/perchance-export](https://amavie.ai/perchance-export).
+- **Janitor AI chats** — the files that browser extensions save (`.json`, `.jsonl`, `.txt`, `.md`, `.epub`) and the reply
+  of the site itself copied from the developer tools. Janitor AI has no export button of its own; both ways to get a file
+  are explained at [amavie.ai/janitor-ai-export](https://amavie.ai/janitor-ai-export).
 - **Character cards** — PNG cards with the card inside (SillyTavern, Chub, JanitorAI, RisuAI, Agnai, Backyard AI) and
   card JSON.
 - **Chat exports** — SillyTavern `.jsonl` chats, WhatsApp and Telegram exports, plain text.
@@ -48,7 +51,8 @@ const reading = await readImportFile(file, password);
 if (reading.kind === 'pick') {
   // Character.AI export: reading.pick.characters, reading.pick.chats (messages with role, name, text, time)
 } else if (reading.kind === 'request') {
-  // one card or one chat: reading.request.card_json, reading.request.chat
+  // one card or one chat: reading.request.card_json, reading.request.chat;
+  // reading.whole — the same chat as a pick, every message of it
 }
 ```
 

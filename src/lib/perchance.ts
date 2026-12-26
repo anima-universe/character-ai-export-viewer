@@ -1,7 +1,7 @@
 // Mirrored from Amavie (amavie.ai) — the reader behind amavie.ai/character-ai-export.
 // Edit it in Amavie's codebase; this copy is regenerated on every sync.
 import { inOrder } from './assistants';
-import { isObj, str, timeOf, type Msg, type Obj } from './fields';
+import { isObj, personOf, PICTURE_DATA, str, timeOf, type Msg, type Obj } from './fields';
 import type { ImportPick, PickCharacter, PickChat, PickGroup, PickPicture } from './parse';
 import { crc32 } from './zipLock';
 
@@ -56,9 +56,6 @@ const SUMMARY = /^SUMMARY\^\d+:/;
 const NOT_WORDS = /<!--hidden-from-ai-start-->[\s\S]*?<!--hidden-from-ai-end-->|<image\b[^>]*>[\s\S]*?<\/image>|<(button|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
 /** Картинка, оборванная на полуслове: описание идёт до конца строки. */
 const CUT_IMAGE = /<image\b[^>]*>[^\n]*/gi;
-
-/** Картинка, лежащая в самом файле. */
-const PICTURE = /^data:(image\/(?:jpeg|png|webp|gif));base64,/;
 
 const words = (v: unknown): string => str(v).replace(NOT_WORDS, '').replace(CUT_IMAGE, '').replace(/\n{3,}/g, '\n\n').trim();
 
@@ -115,7 +112,7 @@ type Said = Msg & { by?: number };
 
 /** Картинки реплики, которые человек оставил себе кнопкой «keep»: остальные чат рисует заново по описанию, и в файле их нет. */
 const keptPictures = (m: Obj): string[] => (isObj(m.customData) && isObj(m.customData.__savedImages) ? Object.values(m.customData.__savedImages) : [])
-    .map((p) => (isObj(p) ? str(p.dataUrl) : '')).filter((url) => PICTURE.test(url));
+    .map((p) => (isObj(p) ? str(p.dataUrl) : '')).filter((url) => PICTURE_DATA.test(url));
 
 function saidIn(rows: Obj[], thread: Obj, characters: Map<number, Obj>): { said: Said[]; pictures: PickPicture[] } {
     const main = characters.get(num(thread.characterId));
@@ -140,9 +137,6 @@ function saidIn(rows: Obj[], thread: Obj, characters: Map<number, Obj>): { said:
     }
     return { said: out, pictures };
 }
-
-/** Кем человек был в этом разговоре — его слова о себе: персонаж помнит, с кем говорит. */
-const personOf = (hero: string, about: string): string[] => (about ? [`The person who talks with ${hero || 'the character'} (not a description of the character): ${about}`] : []);
 
 type Talk = PickChat & { by?: number };
 
@@ -288,23 +282,6 @@ export function perchanceExportOf(value: unknown): ImportPick | null {
     };
 }
 
-/**
- * Картинка, лежащая в самом файле (`data:image/…;base64,`), — облик персонажа. Адрес в сети не скачивается: это чужой
- * сервер, и он узнал бы, кого человек переносит.
- */
-export function pictureOf(face: string | undefined): Blob | undefined {
-    const m = PICTURE.exec(face ?? '');
-    if (!face || !m) return undefined;
-    try {
-        const bin = atob(face.slice(m[0].length));
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return bytes.length ? new Blob([bytes as BlobPart], { type: m[1] }) : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 const TEXT_MARK = /^\[(AI|USER|SYSTEM)((?:;[^\]\n]*)?)\]:[ \t]?/;
 
 /**
@@ -331,17 +308,6 @@ export function perchanceTextOf(text: string): Msg[] | null {
         });
     }
     return out.length >= 2 && out.some((m) => m.role === 'character') ? out : null;
-}
-
-/** Тот же чат, сохранённый текстом, — разговором выгрузки: просмотрщик показывает его целиком. */
-export function perchanceTextPick(text: string, file: string): ImportPick | null {
-    const messages = perchanceTextOf(text.replace(/^\ufeff/, ''));
-    if (!messages) return null;
-    const names = [perchanceFileCharacter(file)].filter(Boolean);
-    return {
-        file, from: 'perchance', characters: names.map((name) => ({ name })),
-        chats: [{ id: file, count: messages.length, firstAt: 0, lastAt: 0, first: messages[0].text.slice(0, 160), names, messages }],
-    };
 }
 
 /** Имя персонажа из имени текстового файла: «The_storm_-_Mira.txt» → «Mira» (так их называет сам чат). */

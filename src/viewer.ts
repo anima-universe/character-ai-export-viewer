@@ -15,7 +15,7 @@ const result = document.getElementById('result') as HTMLElement;
 const ERRORS: Record<string, string> = {
   unreadable:
     'This file could not be read. Pick the ZIP or a JSON file from your Character.AI data export, or the file you saved ' +
-    'from a Perchance chat.',
+    'from a Perchance or Janitor AI chat. If it is that file, it is probably cut short: save it once more.',
   empty: 'No characters or chats were found in this file.',
   too_large: 'This file is too large to open here.',
   no_picture: 'This picture has no character card inside.',
@@ -175,6 +175,7 @@ async function open(file: File, typed?: string): Promise<void> {
   try {
     const reading = await readImportFile(file, typed);
     if (reading.kind === 'pick') renderPick(reading.pick);
+    else if (reading.kind === 'request' && reading.whole) renderPick(reading.whole);
     else if (reading.kind === 'request') renderRequest(reading.request);
     else return showError('This archive holds only voice notes — there is no chat text to show.');
     result.hidden = false;
